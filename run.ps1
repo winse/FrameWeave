@@ -9,8 +9,15 @@ $ErrorActionPreference = 'Stop'
 $ProjectRoot = (Resolve-Path -LiteralPath $PSScriptRoot).Path
 
 if ([string]::IsNullOrWhiteSpace($DataRoot)) {
+    $DataRoot = $env:FRAMEWEAVE_ROOT
+}
+if ([string]::IsNullOrWhiteSpace($DataRoot)) {
+    $DataRoot = $env:BOOTCAMP_VIDEO_ROOT
+}
+if ([string]::IsNullOrWhiteSpace($DataRoot)) {
     $DataRoot = Join-Path $ProjectRoot 'data\palantir-bootcamp-videos'
 }
+$DataRoot = $DataRoot.Trim()
 
 function Write-Section {
     param([string]$Title)
@@ -43,7 +50,7 @@ function Invoke-Checked {
 
 function Set-WorkspaceEnvironment {
     param([switch]$Quiet)
-    $env:BOOTCAMP_VIDEO_ROOT = $DataRoot
+    $env:FRAMEWEAVE_ROOT = $DataRoot
     if (-not $Quiet) {
         Write-Host "Workspace: $DataRoot" -ForegroundColor DarkCyan
     }
@@ -52,14 +59,14 @@ function Set-WorkspaceEnvironment {
 function Run-Desktop {
     Require-Command 'flutter'
     Set-WorkspaceEnvironment
-    Write-Section 'Start Bootcamp Video Studio - Windows Debug'
+    Write-Section 'Start FrameWeave Studio - Windows Debug'
     Invoke-Checked 'flutter' @('run', '-d', 'windows')
 }
 
 function Run-Mcp {
     Require-Command 'dart'
     Set-WorkspaceEnvironment -Quiet
-    & dart run bin/bootcamp_video_studio_mcp.dart "--root=$DataRoot"
+    & dart run bin/frameweave_studio_mcp.dart "--root=$DataRoot"
     if ($LASTEXITCODE -ne 0) {
         throw "MCP server failed with exit code $LASTEXITCODE."
     }
@@ -96,7 +103,7 @@ function Build-Windows {
     Push-Location $ProjectRoot
     try {
         Invoke-Checked 'flutter' @('build', 'windows', "--$Mode")
-        $outputPath = Join-Path $ProjectRoot ("build\windows\x64\runner\{0}\bootcamp_video_studio.exe" -f (Get-Cap $Mode))
+        $outputPath = Join-Path $ProjectRoot ("build\windows\x64\runner\{0}\FrameWeaveStudio.exe" -f (Get-Cap $Mode))
         if (Test-Path -LiteralPath $outputPath) {
             Write-Host "Build output: $outputPath" -ForegroundColor Green
         }
@@ -114,7 +121,7 @@ function Get-Cap {
 
 function Show-Menu {
     while ($true) {
-        Write-Section 'Bootcamp Video Studio'
+        Write-Section 'FrameWeave Studio'
         Write-Host "Project: $ProjectRoot"
         Write-Host "Workspace: $DataRoot"
         Write-Host ''

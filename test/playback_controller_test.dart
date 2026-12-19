@@ -1,22 +1,22 @@
 import 'dart:async';
 
-import 'package:bootcamp_video_studio/src/playback_controller.dart';
-import 'package:bootcamp_video_studio/src/playback_media.dart';
-import 'package:bootcamp_video_studio/src/timeline_models.dart';
+import 'package:frameweave_studio/src/playback_controller.dart';
+import 'package:frameweave_studio/src/playback_media.dart';
+import 'package:frameweave_studio/src/timeline_models.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-BootcampTimelineClip _video(
+FrameWeaveTimelineClip _video(
   String path,
   double start,
   double duration, {
   double source = 0,
-}) => BootcampTimelineClip(
+}) => FrameWeaveTimelineClip(
   id: path,
   assetId: path,
   label: path,
   path: path,
-  kind: BootcampTimelineAssetKind.video,
+  kind: FrameWeaveTimelineAssetKind.video,
   startSeconds: start,
   durationSeconds: duration,
   sourceInSeconds: source,
@@ -70,13 +70,13 @@ class _Media implements PlaybackMedia {
 }
 
 void main() {
-  late BootcampTimelineProject project;
+  late FrameWeaveTimelineProject project;
   late _Media media;
   late int ended;
   late int playersCreated;
 
   setUp(() {
-    project = BootcampTimelineProject.empty()
+    project = FrameWeaveTimelineProject.empty()
       ..durationSeconds = 20
       ..fps = 25;
     media = _Media();
@@ -181,7 +181,7 @@ void main() {
       project.clips.addAll([
         _video('a', 0, 1),
         _video('hidden', 1, 1)..hidden = true,
-        _video('image', 1, 1)..kind = BootcampTimelineAssetKind.image,
+        _video('image', 1, 1)..kind = FrameWeaveTimelineAssetKind.image,
         _video('b', 2, 1, source: 8),
       ]);
       final controller = create(.5);
@@ -216,9 +216,9 @@ void main() {
     () async {
       final base = _video('video', 0, 20);
       project.clips.addAll([
-        _video('text', 0, 20)..kind = BootcampTimelineAssetKind.text,
-        _video('z', 0, 20)..kind = BootcampTimelineAssetKind.image,
-        _video('a', 0, 20)..kind = BootcampTimelineAssetKind.image,
+        _video('text', 0, 20)..kind = FrameWeaveTimelineAssetKind.text,
+        _video('z', 0, 20)..kind = FrameWeaveTimelineAssetKind.image,
+        _video('a', 0, 20)..kind = FrameWeaveTimelineAssetKind.image,
         base,
         _video('behind', 0, 20)..zIndex = -1,
         _video('hidden', 0, 20)..hidden = true,
@@ -253,7 +253,7 @@ void main() {
       await controller.refresh();
       expect(media.cues.last.$1, 'base');
       expect(media.cues.last.$2, const Duration(seconds: 14));
-      project = BootcampTimelineProject.empty()..durationSeconds = 5;
+      project = FrameWeaveTimelineProject.empty()..durationSeconds = 5;
       await controller.refresh();
       obsolete();
       expect(controller.position, 5);

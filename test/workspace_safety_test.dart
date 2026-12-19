@@ -1,10 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:bootcamp_video_studio/src/change_summary.dart';
-import 'package:bootcamp_video_studio/src/repository.dart';
-import 'package:bootcamp_video_studio/src/timeline_models.dart';
-import 'package:bootcamp_video_studio/src/workspace_store.dart';
+import 'package:frameweave_studio/src/change_summary.dart';
+import 'package:frameweave_studio/src/repository.dart';
+import 'package:frameweave_studio/src/timeline_models.dart';
+import 'package:frameweave_studio/src/workspace_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -15,7 +15,7 @@ void main() {
   Future<StudioLesson> read() async => (await repo.loadLessons()).single;
 
   setUp(() async {
-    root = await Directory.systemTemp.createTemp('bvs-storage-');
+    root = await Directory.systemTemp.createTemp('frameweave-storage-');
     repo = StudioRepository(root.path);
     await File(p.join(root.path, 'manifest.json'))
         .writeAsString('{"lessons":[{"number":1,"slug":"example"}]}');
@@ -27,7 +27,7 @@ void main() {
   tearDown(() => root.delete(recursive: true));
 
   test('snapshots retain independent requests, nested extras and the live clip order', () {
-    final original = BootcampTimelineProject.fromJson({
+    final original = FrameWeaveTimelineProject.fromJson({
       'clips': [
         {'id': 'b', 'startSeconds': 5, 'locked': true},
         {'id': 'a', 'startSeconds': 1, 'hidden': true},
@@ -67,7 +67,7 @@ void main() {
   test(
     'history differences include canvas, frame rate and changed source length',
     () {
-      final project = BootcampTimelineProject.fromJson({
+      final project = FrameWeaveTimelineProject.fromJson({
         'clips': [
           {'id': 'clip', 'kind': 'video', 'sourceDurationSeconds': 11},
         ],
@@ -97,7 +97,7 @@ void main() {
       final desktop = await read();
       final mcp = (await StudioRepository(root.path).loadLessons()).single;
       mcp.timeline.annotations.add(
-        BootcampAnnotationRegion.fromJson({'id': 'ai'}),
+        FrameWeaveAnnotationRegion.fromJson({'id': 'ai'}),
       );
       await repo.saveLesson(mcp, source: 'mcp', operationId: 'op1');
       final committed = await document.readAsString();

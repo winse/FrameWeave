@@ -2,12 +2,12 @@ import 'package:flutter/material.dart';
 
 import '../timeline_models.dart';
 
-IconData assetIcon(BootcampTimelineAssetKind kind) => switch (kind) {
-  BootcampTimelineAssetKind.image => Icons.image_outlined,
-  BootcampTimelineAssetKind.video => Icons.movie_outlined,
-  BootcampTimelineAssetKind.audio => Icons.graphic_eq,
-  BootcampTimelineAssetKind.text => Icons.title_outlined,
-  BootcampTimelineAssetKind.subtitle => Icons.closed_caption_outlined,
+IconData assetIcon(FrameWeaveTimelineAssetKind kind) => switch (kind) {
+  FrameWeaveTimelineAssetKind.image => Icons.image_outlined,
+  FrameWeaveTimelineAssetKind.video => Icons.movie_outlined,
+  FrameWeaveTimelineAssetKind.audio => Icons.graphic_eq,
+  FrameWeaveTimelineAssetKind.text => Icons.title_outlined,
+  FrameWeaveTimelineAssetKind.subtitle => Icons.closed_caption_outlined,
 };
 String formatTime(double seconds) {
   final total = seconds.round().clamp(0, 359999);

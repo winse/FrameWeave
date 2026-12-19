@@ -1,17 +1,17 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:bootcamp_video_studio/src/edit_commands.dart';
-import 'package:bootcamp_video_studio/src/edit_plans.dart';
-import 'package:bootcamp_video_studio/src/mcp_server.dart';
-import 'package:bootcamp_video_studio/src/repository.dart';
+import 'package:frameweave_studio/src/edit_commands.dart';
+import 'package:frameweave_studio/src/edit_plans.dart';
+import 'package:frameweave_studio/src/mcp_server.dart';
+import 'package:frameweave_studio/src/repository.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 void main() {
   late Directory root;
   late StudioRepository repository;
-  late BootcampMcpServer mcp;
+  late FrameWeaveMcpServer mcp;
   late File metadata;
   const create = {
     'type': 'create_annotation',
@@ -35,7 +35,7 @@ void main() {
       'id': 1,
       'method': 'tools/call',
       'params': {
-        'name': 'bootcamp_$name',
+        'name': 'frameweave_$name',
         'arguments': {'lesson': 1, ...args},
       },
     });
@@ -49,7 +49,7 @@ void main() {
   }
 
   setUp(() async {
-    root = await Directory.systemTemp.createTemp('bvs-txn-');
+    root = await Directory.systemTemp.createTemp('frameweave-txn-');
     await File(p.join(root.path, 'manifest.json'))
         .writeAsString('{"lessons":[{"slug":"one","number":1}]}');
     metadata = File(
@@ -60,7 +60,7 @@ void main() {
       '{"timeline":{"durationSeconds":15},"keep":true}',
     );
     repository = StudioRepository(root.path);
-    mcp = BootcampMcpServer(StudioRepository(root.path));
+    mcp = FrameWeaveMcpServer(StudioRepository(root.path));
   });
   tearDown(() => root.delete(recursive: true));
 
@@ -73,7 +73,7 @@ void main() {
           tool['name']: tool['inputSchema'],
       };
       expect(tools, hasLength(20));
-      final batch = tools['bootcamp_apply_edit_plan'];
+      final batch = tools['frameweave_apply_edit_plan'];
       expect(batch['properties']['dry_run']['default'], true);
       expect(batch['additionalProperties'], false);
       final variants =
@@ -82,7 +82,7 @@ void main() {
       for (final variant in variants) {
         final fields = variant['properties'] as Map;
         final type = fields['type']['const'];
-        final single = tools['bootcamp_$type'];
+        final single = tools['frameweave_$type'];
         expect(single['additionalProperties'], false);
         expect(variant['additionalProperties'], false);
         expect(single['properties']['operation_id']['maxLength'], 200);
@@ -340,7 +340,7 @@ void main() {
       };
       await call('apply_edit_plan', op);
       final bytes = await metadata.readAsBytes();
-      mcp = BootcampMcpServer(StudioRepository(root.path));
+      mcp = FrameWeaveMcpServer(StudioRepository(root.path));
       final retry = await call('apply_edit_plan', op);
       expect(retry['replayed'], true);
       await call('apply_edit_plan', {
@@ -375,7 +375,7 @@ void main() {
 
       // After restart only the receipt survives. A freshly generated replay
       // plan must not confer permission to save the later request.
-      mcp = BootcampMcpServer(StudioRepository(root.path));
+      mcp = FrameWeaveMcpServer(StudioRepository(root.path));
       await call('create_ai_request', Map.of(request)..remove('type'));
       final snapshot = await call('get_course_timeline', {});
       final receipt = await call('create_annotation', {...args, 'save': true});

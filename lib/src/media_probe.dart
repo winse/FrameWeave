@@ -4,7 +4,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
-/// Unknown numeric attributes are zero, not project defaults.
+/// Probed media attributes, never project defaults.
 class MediaInfo {
   const MediaInfo({
     this.durationSeconds = 0,
@@ -12,6 +12,7 @@ class MediaInfo {
     this.height = 0,
     this.fps = 0,
     this.hasAudio = false,
+    this.audioDurationSeconds,
   });
 
   final double durationSeconds;
@@ -19,6 +20,9 @@ class MediaInfo {
   final int height;
   final double fps;
   final bool hasAudio;
+
+  /// Length of the first audio stream, if known. It can end before the video.
+  final double? audioDurationSeconds;
 }
 
 /// Probes local media without blocking the UI or requiring FFprobe to be installed.
@@ -133,6 +137,9 @@ class MediaProbe {
     if (duration == 0 && format is Map) {
       duration = _positive(format['duration']);
     }
+    final audioDuration = video == null
+        ? duration
+        : _positive(audio?['duration']);
     final average = _rate(video?['avg_frame_rate']);
     return MediaInfo(
       durationSeconds: duration,
@@ -140,6 +147,7 @@ class MediaProbe {
       height: _positive(video?['height']).toInt(),
       fps: average > 0 ? average : _rate(video?['r_frame_rate']),
       hasAudio: audio != null,
+      audioDurationSeconds: audioDuration > 0 ? audioDuration : null,
     );
   }
 

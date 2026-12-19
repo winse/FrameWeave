@@ -1,15 +1,15 @@
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:bootcamp_video_studio/src/timeline_models.dart';
+import 'package:frameweave_studio/src/timeline_models.dart';
 
 void main() {
   test('trimming a clip updates timeline and source bounds', () {
-    final clip = BootcampTimelineClip(
+    final clip = FrameWeaveTimelineClip(
       id: 'clip-1',
       assetId: 'video-1',
       label: '窗口录制',
       path: r'C:\video.mp4',
-      kind: BootcampTimelineAssetKind.video,
+      kind: FrameWeaveTimelineAssetKind.video,
       startSeconds: 4,
       durationSeconds: 12,
       sourceInSeconds: 10,
@@ -34,7 +34,7 @@ void main() {
   });
 
   test('project normalizes image clips and preserves unknown fields', () {
-    final project = BootcampTimelineProject.fromJson({
+    final project = FrameWeaveTimelineProject.fromJson({
       'schemaVersion': 1,
       'durationSeconds': 10,
       'futureProjectField': {'keep': true},
@@ -58,14 +58,14 @@ void main() {
     expect(json['futureProjectField'], {'keep': true});
     expect(json['clips'], hasLength(1));
     expect((json['clips'] as List).single['futureClipField'], 'keep');
-    expect(project.clips.single.kind, BootcampTimelineAssetKind.image);
+    expect(project.clips.single.kind, FrameWeaveTimelineAssetKind.image);
     expect(project.clips.single.startSeconds, 0);
     expect(project.clips.single.durationSeconds, 10);
   });
 
   test('annotation editor fields and selection survive save and reload', () {
-    final project = BootcampTimelineProject.empty();
-    final annotation = BootcampAnnotationRegion(
+    final project = FrameWeaveTimelineProject.empty();
+    final annotation = FrameWeaveAnnotationRegion(
       id: 'annotation-1',
       startSeconds: 2,
       endSeconds: 7,
@@ -81,7 +81,7 @@ void main() {
     project.annotations.add(annotation);
     project.selectedAnnotationId = annotation.id;
 
-    final restored = BootcampTimelineProject.fromJson(project.toJson());
+    final restored = FrameWeaveTimelineProject.fromJson(project.toJson());
 
     expect(restored.selectedAnnotationId, 'annotation-1');
     expect(restored.annotations.single.label, '按钮区域');
@@ -92,7 +92,7 @@ void main() {
   });
 
   test('legacy annotations recover the latest AI instruction as a draft', () {
-    final restored = BootcampTimelineProject.fromJson({
+    final restored = FrameWeaveTimelineProject.fromJson({
       'durationSeconds': 10,
       'annotations': [
         {
@@ -130,9 +130,9 @@ void main() {
   });
 
   test('deleted selected annotation clears the persisted selection', () {
-    final project = BootcampTimelineProject.empty();
+    final project = FrameWeaveTimelineProject.empty();
     project.annotations.add(
-      BootcampAnnotationRegion(
+      FrameWeaveAnnotationRegion(
         id: 'annotation-1',
         startSeconds: 0,
         endSeconds: 2,

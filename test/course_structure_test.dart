@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:bootcamp_video_studio/src/course_structure.dart';
+import 'package:frameweave_studio/src/course_structure.dart';
 
 void main() {
   test('parses lesson parts, scenes, timing, and review issues', () {

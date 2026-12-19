@@ -4,9 +4,9 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:bootcamp_video_studio/main.dart';
-import 'package:bootcamp_video_studio/src/repository.dart';
-import 'package:bootcamp_video_studio/src/timeline_models.dart';
+import 'package:frameweave_studio/main.dart';
+import 'package:frameweave_studio/src/repository.dart';
+import 'package:frameweave_studio/src/timeline_models.dart';
 
 void main() {
   testWidgets('adding an image asset creates an image track clip and preview', (
@@ -19,13 +19,13 @@ void main() {
             .path;
     expect(File(imagePath).existsSync(), isTrue);
     final lesson = _lesson(
-      timeline: BootcampTimelineProject.empty(),
+      timeline: FrameWeaveTimelineProject.empty(),
       assets: [
         StudioAsset(
           id: 'image-cover',
           label: '封面图片',
           path: imagePath,
-          kind: BootcampTimelineAssetKind.image,
+          kind: FrameWeaveTimelineAssetKind.image,
         ),
       ],
     );
@@ -38,8 +38,8 @@ void main() {
 
     expect(lesson.timeline.clips, hasLength(1));
     final clip = lesson.timeline.clips.single;
-    expect(clip.kind, BootcampTimelineAssetKind.image);
-    expect(clip.trackKind, BootcampTimelineTrackKind.image);
+    expect(clip.kind, FrameWeaveTimelineAssetKind.image);
+    expect(clip.trackKind, FrameWeaveTimelineTrackKind.image);
     expect(clip.assetId, 'image-cover');
     expect(clip.path, imagePath);
     expect(find.byKey(ValueKey('preview-image-${clip.id}')), findsOneWidget);
@@ -50,12 +50,12 @@ void main() {
   testWidgets('default timeline keeps a short lesson clip edge visible', (
     tester,
   ) async {
-    final clip = BootcampTimelineClip(
+    final clip = FrameWeaveTimelineClip(
       id: 'clip-default',
       assetId: 'video-1',
       label: '窗口录制',
       path: '',
-      kind: BootcampTimelineAssetKind.video,
+      kind: FrameWeaveTimelineAssetKind.video,
       startSeconds: 0,
       durationSeconds: 30,
       sourceInSeconds: 0,
@@ -63,7 +63,7 @@ void main() {
       sourceDurationSeconds: 30,
     );
     final lesson = _lesson(
-      timeline: BootcampTimelineProject(
+      timeline: FrameWeaveTimelineProject(
         durationSeconds: 30,
         canvasWidth: 1920,
         canvasHeight: 1080,
@@ -104,12 +104,12 @@ void main() {
   testWidgets('trims a clip from both edges through the timeline', (
     tester,
   ) async {
-    final clip = BootcampTimelineClip(
+    final clip = FrameWeaveTimelineClip(
       id: 'clip-image',
       assetId: 'image-1',
       label: '裁剪图片',
       path: '',
-      kind: BootcampTimelineAssetKind.image,
+      kind: FrameWeaveTimelineAssetKind.image,
       startSeconds: 2,
       durationSeconds: 4,
       sourceInSeconds: 1,
@@ -117,7 +117,7 @@ void main() {
       sourceDurationSeconds: 12,
     );
     final lesson = _lesson(
-      timeline: BootcampTimelineProject(
+      timeline: FrameWeaveTimelineProject(
         durationSeconds: 20,
         canvasWidth: 1920,
         canvasHeight: 1080,
@@ -170,7 +170,7 @@ void main() {
   testWidgets('框选 creates an annotation and editor applies its fields', (
     tester,
   ) async {
-    final lesson = _lesson(timeline: BootcampTimelineProject.empty());
+    final lesson = _lesson(timeline: FrameWeaveTimelineProject.empty());
 
     await _pumpEditor(tester, lesson);
     await tester.tap(find.byKey(const ValueKey('draw-annotation-button')));
@@ -233,7 +233,7 @@ void main() {
   testWidgets('selected annotation can be moved in the preview', (
     tester,
   ) async {
-    final annotation = BootcampAnnotationRegion(
+    final annotation = FrameWeaveAnnotationRegion(
       id: 'annotation-1',
       startSeconds: 0,
       endSeconds: 8,
@@ -244,7 +244,7 @@ void main() {
       label: '可移动区域',
     );
     final lesson = _lesson(
-      timeline: BootcampTimelineProject(
+      timeline: FrameWeaveTimelineProject(
         durationSeconds: 20,
         canvasWidth: 1920,
         canvasHeight: 1080,
@@ -275,7 +275,7 @@ void main() {
     tester,
   ) async {
     final lesson = _lesson(
-      timeline: BootcampTimelineProject.empty()..durationSeconds = 20,
+      timeline: FrameWeaveTimelineProject.empty()..durationSeconds = 20,
       metadataExtras: {
         'scriptParts': [
           {
@@ -341,7 +341,7 @@ void main() {
     'course timeline spans lessons and routes a scene click to its lesson',
     (tester) async {
       final first = _lesson(
-        timeline: BootcampTimelineProject.empty()..durationSeconds = 10,
+        timeline: FrameWeaveTimelineProject.empty()..durationSeconds = 10,
         metadataExtras: {
           'scriptScenes': [
             {
@@ -354,7 +354,7 @@ void main() {
         },
       );
       final second = _lesson(
-        timeline: BootcampTimelineProject.empty()..durationSeconds = 8,
+        timeline: FrameWeaveTimelineProject.empty()..durationSeconds = 8,
         metadataExtras: {
           'scriptScenes': [
             {
@@ -366,21 +366,21 @@ void main() {
           ],
         },
       );
-      final firstClip = BootcampTimelineClip(
+      final firstClip = FrameWeaveTimelineClip(
         id: 'first-clip',
         assetId: 'video-first',
         label: '第一课视频',
         path: '',
-        kind: BootcampTimelineAssetKind.video,
+        kind: FrameWeaveTimelineAssetKind.video,
         startSeconds: 0,
         durationSeconds: 10,
       );
-      final secondClip = BootcampTimelineClip(
+      final secondClip = FrameWeaveTimelineClip(
         id: 'second-clip',
         assetId: 'video-second',
         label: '第二课视频',
         path: '',
-        kind: BootcampTimelineAssetKind.video,
+        kind: FrameWeaveTimelineAssetKind.video,
         startSeconds: 0,
         durationSeconds: 8,
       );
@@ -429,7 +429,7 @@ void main() {
 }
 
 StudioLesson _lesson({
-  required BootcampTimelineProject timeline,
+  required FrameWeaveTimelineProject timeline,
   List<StudioAsset> assets = const [],
   Map<String, dynamic> metadataExtras = const {},
 }) => StudioLesson(

@@ -1,4 +1,4 @@
-# Bootcamp Video Studio 课程 + 时间工作台重做计划
+# FrameWeave Studio 课程 + 时间工作台重做计划
 
 ## 目标
 

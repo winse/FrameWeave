@@ -19,7 +19,7 @@ class _Composition {
   _Composition(this.job, this.project, this.scratch);
 
   final _RenderJob job;
-  final BootcampTimelineProject project;
+  final FrameWeaveTimelineProject project;
   final Directory scratch;
   late final output = File(p.join(scratch.path, 'output.mp4'));
   late final _start = job.task.startSeconds!;
@@ -58,23 +58,27 @@ class _Composition {
     );
     final clips = project.layersWhere(
       (clip) =>
-          clip.kind != BootcampTimelineAssetKind.subtitle ||
+          clip.kind != FrameWeaveTimelineAssetKind.subtitle ||
           job.task.burnSubtitles,
     );
 
     // A gap in an edited project is black. Never fill it (or a broken clip)
     // with lesson.videoPath, an older preview, or an evidence recording.
-    var hasVisual = false;
+    var hasContent = false;
     for (final clip in clips) {
       job.checkCancelled();
+      final gain = project.audioGainFor(clip);
+      // A muted video still contributes its picture. A muted sound clip
+      // contributes nothing and need not open (or even have) a source file.
+      if (clip.kind == FrameWeaveTimelineAssetKind.audio && gain == 0) continue;
       final window = _clipWindow(clip);
       final isText =
-          clip.kind == BootcampTimelineAssetKind.text ||
-          clip.kind == BootcampTimelineAssetKind.subtitle;
+          clip.kind == FrameWeaveTimelineAssetKind.text ||
+          clip.kind == FrameWeaveTimelineAssetKind.subtitle;
       if (isText) {
         final text = clip.text ?? clip.label;
         if (text.trim().isEmpty) continue;
-        hasVisual = true;
+        hasContent = true;
         if (window != null) {
           await _text(
             text,
@@ -87,11 +91,7 @@ class _Composition {
       }
       final path = _sourcePath(clip.path);
       if (window == null) {
-        if (clip.kind != BootcampTimelineAssetKind.audio &&
-            !hasVisual &&
-            File(path).existsSync()) {
-          hasVisual = true;
-        }
+        hasContent = hasContent || await File(path).exists();
         continue;
       }
       if (path.isEmpty || !await File(path).exists()) {
@@ -99,12 +99,12 @@ class _Composition {
           'Missing ${clip.kind.name} source for clip ${clip.id}: ${clip.path}',
         );
       }
-      await _media(clip, path, window);
-      if (clip.kind != BootcampTimelineAssetKind.audio) hasVisual = true;
+      await _media(clip, path, window, gain);
+      hasContent = true;
     }
-    if (!hasVisual) {
+    if (!hasContent) {
       throw StateError(
-        'No visible video, image or text clip was found on this timeline.',
+        'This timeline has no visible video, image or text and no audible sound.',
       );
     }
 
@@ -183,15 +183,15 @@ class _Composition {
     }
   }
 
-  _Window? _clipWindow(BootcampTimelineClip clip) {
+  _Window? _clipWindow(FrameWeaveTimelineClip clip) {
     if (!clip.startSeconds.isFinite ||
         !clip.durationSeconds.isFinite ||
         clip.durationSeconds <= 0) {
       throw StateError('Invalid time range for clip ${clip.id}.');
     }
     var end = clip.endSeconds;
-    if (clip.kind == BootcampTimelineAssetKind.video ||
-        clip.kind == BootcampTimelineAssetKind.audio) {
+    if (clip.kind == FrameWeaveTimelineAssetKind.video ||
+        clip.kind == FrameWeaveTimelineAssetKind.audio) {
       final sourceEnd = math.min(
         clip.effectiveSourceOutSeconds,
         clip.sourceDurationSeconds ?? double.infinity,
@@ -248,16 +248,18 @@ class _Composition {
   }
 
   Future<void> _media(
-    BootcampTimelineClip clip,
+    FrameWeaveTimelineClip clip,
     String path,
     _Window window,
+    double gain,
   ) async {
     final index = _inputCount++;
-    final image = clip.kind == BootcampTimelineAssetKind.image;
-    final audioOnly = clip.kind == BootcampTimelineAssetKind.audio;
+    final image = clip.kind == FrameWeaveTimelineAssetKind.image;
+    final audioOnly = clip.kind == FrameWeaveTimelineAssetKind.audio;
     var hasAudio = false;
     if (!image) {
       final streams = await _streams(path);
+      // Detached sound can point to the same MP4 as a video layer.
       final kind = clip.kind.name;
       if (!streams.containsKey(kind)) {
         throw StateError('No $kind stream in ${clip.id}: $path');
@@ -278,7 +280,7 @@ class _Composition {
         '-t',
         _seconds(window.duration),
       ]);
-      hasAudio = streams.containsKey('audio');
+      hasAudio = gain > 0 && streams.containsKey('audio');
     }
     _inputs.addAll([
       '-protocol_whitelist',
@@ -293,7 +295,7 @@ class _Composition {
       _filters.add(
         '[$index:a:0]atrim=duration=${_seconds(window.duration)},asetpts=PTS-STARTPTS,'
         'aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,'
-        'adelay=${delay}S:all=1[a$index]',
+        'volume=$gain,adelay=${delay}S:all=1[a$index]',
       );
       _audio.add('[a$index]');
     }
@@ -316,7 +318,7 @@ class _Composition {
   }
 
   Future<void> _annotation(
-    BootcampAnnotationRegion annotation,
+    FrameWeaveAnnotationRegion annotation,
     _Window window,
   ) async {
     final box = _box(

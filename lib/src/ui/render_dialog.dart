@@ -11,25 +11,30 @@ import '../render_tasks.dart';
 import '../repository.dart';
 import '../timeline_models.dart';
 import 'common.dart';
+import 'studio_notice.dart';
 
 class RenderDialog extends StatefulWidget {
   const RenderDialog({
+    required this.workspaceContext,
     required this.service,
     required this.lesson,
     required this.enablePreview,
+    this.setFullscreen,
     this.scene,
     this.start,
     this.end,
     this.candidate,
     super.key,
   });
+  final BuildContext workspaceContext;
   final PreviewRenderService service;
   final StudioLesson lesson;
   final bool enablePreview;
+  final Future<void> Function(bool)? setFullscreen;
   final StudioScene? scene;
   final double? start;
   final double? end;
-  final BootcampTimelineProject? candidate;
+  final FrameWeaveTimelineProject? candidate;
 
   @override
   State<RenderDialog> createState() => _RenderDialogState();
@@ -68,7 +73,7 @@ class _RenderDialogState extends State<RenderDialog> {
     super.dispose();
   }
 
-  bool _active(PreviewRenderTask task) =>
+  static bool _active(PreviewRenderTask task) =>
       task.status == 'running' || task.status == 'queued';
 
   Future<void> _refresh() async {
@@ -108,7 +113,11 @@ class _RenderDialogState extends State<RenderDialog> {
             end > _duration) {
           throw FormatException('范围应满足 0 ≤ 起点 < 终点 ≤ $_duration 秒。');
         }
-        await widget.service.createTask(
+        final workspace = widget.workspaceContext;
+        final service = widget.service;
+        final label =
+            '第 ${widget.lesson.number} 课${widget.candidate == null ? '' : '候选'}预览';
+        final task = await service.createTask(
           widget.lesson,
           startSeconds: start,
           endSeconds: end,
@@ -116,6 +125,10 @@ class _RenderDialogState extends State<RenderDialog> {
           includeAnnotations: _annotations,
           timeline: widget.candidate,
         );
+        if (workspace.mounted) {
+          StudioNotice.show(workspace, '$label已开始渲染');
+          unawaited(_notifyResult(workspace, service, task.id, label));
+        }
       }
       if (mounted) await _refresh();
     } catch (error) {
@@ -123,6 +136,32 @@ class _RenderDialogState extends State<RenderDialog> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  // Only track tasks launched here, independently of the dialog's list polling.
+  static Future<void> _notifyResult(
+    BuildContext workspace,
+    PreviewRenderService service,
+    String id,
+    String label,
+  ) async {
+    PreviewRenderTask? task;
+    try {
+      do {
+        // waitFor can time out with an active task on a long render.
+        task = await service.waitFor(id);
+      } while (workspace.mounted && task != null && _active(task));
+    } catch (_) {
+      task = null;
+    }
+    if (!workspace.mounted) return;
+    final (message, error) = switch (task?.status) {
+      'completed' => ('渲染完成', false),
+      'cancelled' => ('渲染已取消', false),
+      'failed' => ('渲染失败，请查看渲染记录', true),
+      _ => ('状态未知，请查看渲染记录', true),
+    };
+    StudioNotice.show(workspace, '$label$message', error: error);
   }
 
   Future<void> _watch(String path) async {
@@ -137,7 +176,8 @@ class _RenderDialogState extends State<RenderDialog> {
       if (!mounted) return;
       await showDialog<void>(
         context: context,
-        builder: (_) => _RenderedVideo(path: resolved),
+        builder: (_) =>
+            _RenderedVideo(path: resolved, setFullscreen: widget.setFullscreen),
       );
     } catch (error) {
       if (mounted) setState(() => _error = '$error');
@@ -227,7 +267,7 @@ class _RenderDialogState extends State<RenderDialog> {
                   child: CheckboxListTile(
                     value: _subtitles,
                     onChanged: (value) => setState(() => _subtitles = value!),
-                    title: const Text('烧录外挂字幕'),
+                    title: const Text('烧录字幕层和外挂字幕'),
                   ),
                 ),
                 Expanded(
@@ -285,8 +325,9 @@ class _RenderDialogState extends State<RenderDialog> {
 }
 
 class _RenderedVideo extends StatefulWidget {
-  const _RenderedVideo({required this.path});
+  const _RenderedVideo({required this.path, required this.setFullscreen});
   final String path;
+  final Future<void> Function(bool)? setFullscreen;
   @override
   State<_RenderedVideo> createState() => _RenderedVideoState();
 }
@@ -318,7 +359,14 @@ class _RenderedVideoState extends State<_RenderedVideo> {
             alignment: Alignment.centerRight,
             child: CloseButton(onPressed: () => Navigator.pop(context)),
           ),
-          Expanded(child: Video(controller: _controller)),
+          Expanded(
+            child: Video(
+              controller: _controller,
+              // Let media_kit manage the video route, not the window placement.
+              onEnterFullscreen: () async => widget.setFullscreen?.call(true),
+              onExitFullscreen: () async => widget.setFullscreen?.call(false),
+            ),
+          ),
         ],
       ),
     ),

@@ -3,9 +3,9 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:bootcamp_video_studio/main.dart';
-import 'package:bootcamp_video_studio/src/repository.dart';
-import 'package:bootcamp_video_studio/src/timeline_models.dart';
+import 'package:frameweave_studio/main.dart';
+import 'package:frameweave_studio/src/repository.dart';
+import 'package:frameweave_studio/src/timeline_models.dart';
 
 void main() {
   testWidgets('clip edge handles trim the timeline in both directions', (
@@ -13,12 +13,12 @@ void main() {
   ) async {
     await tester.binding.setSurfaceSize(const Size(1440, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    final clip = BootcampTimelineClip(
+    final clip = FrameWeaveTimelineClip(
       id: 'clip-1',
       assetId: 'image-1',
       label: '封面图片',
       path: '',
-      kind: BootcampTimelineAssetKind.image,
+      kind: FrameWeaveTimelineAssetKind.image,
       startSeconds: 2,
       durationSeconds: 8,
       sourceInSeconds: 0,
@@ -26,7 +26,7 @@ void main() {
       sourceDurationSeconds: 20,
     );
     final lesson = _lesson(
-      BootcampTimelineProject.empty()
+      FrameWeaveTimelineProject.empty()
         ..durationSeconds = 20
         ..clips.add(clip),
     );
@@ -73,12 +73,12 @@ void main() {
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(1440, 900));
       addTearDown(() => tester.binding.setSurfaceSize(null));
-      final clip = BootcampTimelineClip(
+      final clip = FrameWeaveTimelineClip(
         id: 'clip-1',
         assetId: 'video-1',
         label: '窗口录制',
         path: '',
-        kind: BootcampTimelineAssetKind.video,
+        kind: FrameWeaveTimelineAssetKind.video,
         startSeconds: 0,
         durationSeconds: 10,
         sourceInSeconds: 0,
@@ -86,7 +86,7 @@ void main() {
         sourceDurationSeconds: 10,
       );
       final lesson = _lesson(
-        BootcampTimelineProject.empty()
+        FrameWeaveTimelineProject.empty()
           ..durationSeconds = 20
           ..clips.add(clip),
       );
@@ -107,7 +107,7 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(1440, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final lesson = _lesson(
-      BootcampTimelineProject.empty()..durationSeconds = 20,
+      FrameWeaveTimelineProject.empty()..durationSeconds = 20,
     );
 
     await tester.pumpWidget(_editor(lesson));
@@ -164,7 +164,7 @@ void main() {
   ) async {
     await tester.binding.setSurfaceSize(const Size(1440, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    final annotation = BootcampAnnotationRegion(
+    final annotation = FrameWeaveAnnotationRegion(
       id: 'annotation-1',
       startSeconds: 0,
       endSeconds: 10,
@@ -174,7 +174,7 @@ void main() {
       height: 0.25,
     );
     final lesson = _lesson(
-      BootcampTimelineProject.empty()
+      FrameWeaveTimelineProject.empty()
         ..durationSeconds = 20
         ..annotations.add(annotation),
     );
@@ -197,7 +197,7 @@ void main() {
   ) async {
     await tester.binding.setSurfaceSize(const Size(1440, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    final annotation = BootcampAnnotationRegion(
+    final annotation = FrameWeaveAnnotationRegion(
       id: 'annotation-boundary-move',
       startSeconds: 0,
       endSeconds: 10,
@@ -207,7 +207,7 @@ void main() {
       height: 0.25,
     );
     final lesson = _lesson(
-      BootcampTimelineProject.empty()
+      FrameWeaveTimelineProject.empty()
         ..durationSeconds = 20
         ..annotations.add(annotation),
     );
@@ -236,7 +236,7 @@ void main() {
   ) async {
     await tester.binding.setSurfaceSize(const Size(1440, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    final annotation = BootcampAnnotationRegion(
+    final annotation = FrameWeaveAnnotationRegion(
       id: 'annotation-boundary-resize',
       startSeconds: 0,
       endSeconds: 10,
@@ -246,7 +246,7 @@ void main() {
       height: 0.2,
     );
     final lesson = _lesson(
-      BootcampTimelineProject.empty()
+      FrameWeaveTimelineProject.empty()
         ..durationSeconds = 20
         ..annotations.add(annotation),
     );
@@ -285,7 +285,7 @@ void main() {
   ) async {
     await tester.binding.setSurfaceSize(const Size(1440, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    final annotation = BootcampAnnotationRegion(
+    final annotation = FrameWeaveAnnotationRegion(
       id: 'annotation-delete',
       startSeconds: 0,
       endSeconds: 10,
@@ -295,7 +295,7 @@ void main() {
       height: 0.3,
     );
     final lesson = _lesson(
-      BootcampTimelineProject.empty()
+      FrameWeaveTimelineProject.empty()
         ..durationSeconds = 20
         ..annotations.add(annotation)
         ..selectedAnnotationId = annotation.id,
@@ -341,7 +341,7 @@ Widget _editor(StudioLesson lesson) => MaterialApp(
   ),
 );
 
-StudioLesson _lesson(BootcampTimelineProject project) => StudioLesson(
+StudioLesson _lesson(FrameWeaveTimelineProject project) => StudioLesson(
   number: 1,
   slug: 'demo',
   title: 'Demo lesson',

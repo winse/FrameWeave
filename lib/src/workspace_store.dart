@@ -84,7 +84,12 @@ class WorkspaceStore {
           throw FormatException('不支持的课程版本 $version');
         }
       }
-      for (final key in ['clips', 'annotations', 'aiRequests']) {
+      for (final key in [
+        if (identical(map, timeline)) 'tracks',
+        'clips',
+        'annotations',
+        'aiRequests',
+      ]) {
         final items = map[key];
         if (items != null &&
             (items is! List || items.any((item) => item is! Map))) {
@@ -214,19 +219,35 @@ class WorkspaceStore {
       await temp.rename(target.path);
       return;
     }
-    using((arena) {
-      final ok = win32.MoveFileEx(
-        temp.absolute.path.toNativeUtf16(allocator: arena),
-        target.absolute.path.toNativeUtf16(allocator: arena),
-        win32.MOVEFILE_REPLACE_EXISTING | win32.MOVEFILE_WRITE_THROUGH,
-      );
-      if (ok == 0) {
-        final error = win32.GetLastError();
-        throw FileSystemException(
-          '不能替换文件，原件已保留',
-          target.path,
-          OSError('MoveFileEx', error),
+    await using((arena) async {
+      final from = temp.absolute.path.toNativeUtf16(allocator: arena);
+      final to = target.absolute.path.toNativeUtf16(allocator: arena);
+      // Resolve the lazy FFI binding before MoveFileEx sets the thread error.
+      win32.GetLastError();
+      for (var attempt = 0; ; attempt++) {
+        final ok = win32.MoveFileEx(
+          from,
+          to,
+          win32.MOVEFILE_REPLACE_EXISTING | win32.MOVEFILE_WRITE_THROUGH,
         );
+        if (ok != 0) return;
+        final error = win32.GetLastError();
+        // Readers can briefly deny replacement. Even if the FFI call lost the
+        // error code (0), retry only the swap of this already-flushed file.
+        if (attempt >= 4 ||
+            !const {
+              0,
+              win32.ERROR_ACCESS_DENIED,
+              win32.ERROR_SHARING_VIOLATION,
+              win32.ERROR_LOCK_VIOLATION,
+            }.contains(error)) {
+          throw FileSystemException(
+            '不能替换文件，原件已保留',
+            target.path,
+            OSError('MoveFileEx', error),
+          );
+        }
+        await Future<void>.delayed(Duration(milliseconds: 10 << attempt));
       }
     });
   }

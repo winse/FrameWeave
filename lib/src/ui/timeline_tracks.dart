@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -12,6 +13,7 @@ import '../repository.dart';
 import '../timeline_models.dart';
 import 'common.dart';
 
+part 'track_controls.dart';
 part 'track_surface.dart';
 
 class TimelineTracks extends StatefulWidget {
@@ -25,11 +27,14 @@ class TimelineTracks extends StatefulWidget {
     required this.playback,
     required this.selectedIds,
     required this.onSelect,
+    required this.onSelectTrack,
+    this.selectedTrackId,
     required this.onEdit,
     required this.onRemove,
     required this.onUndo,
     required this.onRedo,
     this.onLessonTimeSelected,
+    this.onDropAsset,
     this.onScene,
     this.onRender,
     super.key,
@@ -44,8 +49,16 @@ class TimelineTracks extends StatefulWidget {
   final PlaybackController playback;
   final Set<String> selectedIds;
   final ValueChanged<Set<String>> onSelect;
-  final void Function(String, BootcampTimelineProject) onEdit;
+  final String? selectedTrackId;
+  final ValueChanged<String> onSelectTrack;
+  final void Function(String, FrameWeaveTimelineProject) onEdit;
   final void Function(int, double)? onLessonTimeSelected;
+  final void Function(
+    FrameWeaveTimelineAsset asset,
+    FrameWeaveTimelineTrack track,
+    double seconds,
+  )?
+  onDropAsset;
   final void Function(int, String)? onScene;
   final VoidCallback onRemove;
   final VoidCallback onUndo;
@@ -53,11 +66,22 @@ class TimelineTracks extends StatefulWidget {
   final void Function(double, double)? onRender;
 
   @override
-  State<TimelineTracks> createState() => _TimelineTracksState();
+  TimelineTracksState createState() => TimelineTracksState();
 }
 
-class _TimelineTracksState extends State<TimelineTracks> {
+typedef _ClipAction = ({
+  String id,
+  String label,
+  IconData icon,
+  VoidCallback? run,
+});
+
+class TimelineTracksState extends State<TimelineTracks> {
+  final _dropX = ValueNotifier(0.0);
   final _scroll = ScrollController();
+  final _trackScroll = ScrollController();
+  ({String? track, String? clip, int index, double height, double viewport})?
+  _selectedRow;
   double? _zoom;
   double _view = 0;
   double _scale = 1;
@@ -68,15 +92,18 @@ class _TimelineTracksState extends State<TimelineTracks> {
   double _startScroll = 0;
   bool _collapseOnTap = false;
 
-  BootcampTimelineProject get _project => widget.lesson.timeline;
+  FrameWeaveTimelineProject get _project => widget.lesson.timeline;
+  bool get _canEdit => mounted && !widget.lesson.readOnly && _drag == null;
   bool get _local => widget.lessons.length == 1 || !widget.lesson.hasDuration;
   double get _duration => _local ? _project.durationSeconds : widget.duration;
   double _offset(int index) => _local ? 0 : widget.offsets[index];
   double get _base => _offset(widget.lessonIndex);
-  double get _left => _scroll.hasClients ? _scroll.offset : 0;
+  double get _left => _scroll.hasClients
+      ? _scroll.offset.clamp(0.0, math.max(0.0, _duration * _scale + 2 - _view))
+      : 0;
   double get _head => (_base + widget.playback.position) * _scale;
   double get _fit => (_view - 2) / math.max(0.001, _duration);
-  List<BootcampTimelineClip> get _selected => _project.clips
+  List<FrameWeaveTimelineClip> get _selected => _project.clips
       .where((clip) => widget.selectedIds.contains(clip.id))
       .toList();
   Iterable<int> get _indices sync* {
@@ -93,7 +120,7 @@ class _TimelineTracksState extends State<TimelineTracks> {
   void initState() {
     super.initState();
     widget.playback.addListener(_revealPosition);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _revealPosition());
+    _revealAfterLayout();
   }
 
   @override
@@ -105,26 +132,40 @@ class _TimelineTracksState extends State<TimelineTracks> {
       if (widget.lesson.hasDuration != oldWidget.lesson.hasDuration) {
         _zoom = null;
       }
-      WidgetsBinding.instance.addPostFrameCallback((_) => _revealPosition());
     }
     if (_drag?.project != _project) _drag = null;
+    if (widget.playback != oldWidget.playback ||
+        widget.duration != oldWidget.duration) {
+      _revealAfterLayout();
+    }
   }
 
   @override
   void dispose() {
     widget.playback.removeListener(_revealPosition);
     _scroll.dispose();
+    _trackScroll.dispose();
+    _dropX.dispose();
     super.dispose();
   }
 
-  void _revealPosition() {
+  void _revealAfterLayout() {
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _revealPosition(showContext: true),
+    );
+  }
+
+  void _revealPosition({bool showContext = false}) {
     if (!mounted ||
         !_scroll.hasClients ||
         !_scroll.position.hasContentDimensions ||
         _drag != null) {
       return;
     }
-    if (_head < _left || _head > _left + _view - 1) {
+    // On a lesson switch or resize, show more than the first few pixels of
+    // the active clips. Normal playback still pans only at the viewport edge.
+    final margin = showContext ? _view * .2 : 1.0;
+    if (_head < _left || _head > _left + _view - margin) {
       _jump(_head - _view * .25);
     }
   }
@@ -134,7 +175,12 @@ class _TimelineTracksState extends State<TimelineTracks> {
     _scroll.jumpTo(position.clamp(0.0, _scroll.position.maxScrollExtent));
   }
 
+  void zoomIn() => _zoomTo(_scale * 1.6);
+  void zoomOut() => _zoomTo(_scale / 1.6);
+  void zoomFit() => _zoomTo(_fit, start: 0);
+
   void _zoomTo(double zoom, {double? start}) {
+    if (!mounted || _view <= 2 || _drag != null) return;
     // Keep the playhead at the same screen pixel. If it is outside the
     // viewport, zoom around the current viewport centre instead.
     final anchor = _head >= _left && _head <= _left + _view
@@ -171,7 +217,7 @@ class _TimelineTracksState extends State<TimelineTracks> {
 
   void _begin(
     PointerDownEvent event,
-    BootcampTimelineClip clip,
+    FrameWeaveTimelineClip clip,
     double width,
     double edge,
   ) {
@@ -190,7 +236,7 @@ class _TimelineTracksState extends State<TimelineTracks> {
         ..add(clip.id);
     }
     widget.onSelect(ids);
-    if (clip.locked) return;
+    if (clip.locked || !_canEdit) return;
     final x = event.localPosition.dx;
     final mode = x < edge
         ? ClipHandle.left
@@ -235,7 +281,9 @@ class _TimelineTracksState extends State<TimelineTracks> {
     final drag = _drag;
     if (drag == null || event.pointer != _pointer) return;
     setState(() => _drag = null);
-    if (event is PointerCancelEvent || drag.project != _project) return;
+    if (event is PointerCancelEvent || !_canEdit || drag.project != _project) {
+      return;
+    }
     final before = drag.commit();
     if (before != null) {
       widget.onEdit(drag.handle == ClipHandle.body ? '移动片段' : '裁剪片段', before);
@@ -244,13 +292,47 @@ class _TimelineTracksState extends State<TimelineTracks> {
     }
   }
 
-  void _change(String label, void Function() edit) {
+  T _change<T>(String label, T Function() edit) {
     final before = _project.copy();
-    edit();
+    final result = edit();
     widget.onEdit(label, before);
+    return result;
   }
 
-  void _duplicate(List<BootcampTimelineClip> clips) {
+  void addLayer(FrameWeaveTimelineTrackKind kind) {
+    if (!_canEdit) return;
+    final added = _change('新建图层', () => TimelineEdits.addTrack(_project, kind));
+    widget.onSelectTrack(added.id);
+  }
+
+  void toggleSelectionLock() {
+    if (!_canEdit) return;
+    final clips = _selected;
+    if (clips.isEmpty) return;
+    final lock = clips.any((c) => !c.locked);
+    _change(lock ? '锁定片段' : '解锁片段', () {
+      for (final clip in clips) {
+        clip.locked = lock;
+      }
+    });
+  }
+
+  void toggleSelectionVisibility() {
+    if (!_canEdit) return;
+    final clips = _selected.where((c) => !c.locked).toList();
+    if (clips.isEmpty) return;
+    final hide = clips.any((c) => !c.hidden);
+    _change(hide ? '隐藏片段' : '显示片段', () {
+      for (final clip in clips) {
+        clip.hidden = hide;
+      }
+    });
+  }
+
+  void duplicateSelection() {
+    if (!_canEdit) return;
+    final clips = _selected.where((c) => !c.locked).toList();
+    if (clips.isEmpty) return;
     _change('复制片段', () {
       final stamp = DateTime.now().microsecondsSinceEpoch;
       final ids = <String>{};
@@ -285,9 +367,6 @@ class _TimelineTracksState extends State<TimelineTracks> {
 
   Widget _toolbar() {
     final selected = _selected;
-    final editable = selected.where((c) => !c.locked).toList();
-    final lock = editable.isNotEmpty;
-    final hide = editable.any((c) => !c.hidden);
     final history = widget.lesson.history;
     final scene = widget.scene;
     Widget button(
@@ -302,6 +381,9 @@ class _TimelineTracksState extends State<TimelineTracks> {
       color: active ? const Color(0xffffc76f) : null,
       onPressed: action,
       icon: Icon(icon, size: 18),
+      style: IconButton.styleFrom(
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
       constraints: const BoxConstraints.tightFor(width: 34, height: 34),
       padding: EdgeInsets.zero,
     );
@@ -333,44 +415,8 @@ class _TimelineTracksState extends State<TimelineTracks> {
             history.redoLabel == null ? null : widget.onRedo,
           ),
           const VerticalDivider(indent: 10, endIndent: 10),
-          button(
-            'copy',
-            Icons.copy_all,
-            '复制所选片段',
-            editable.isEmpty ? null : () => _duplicate(editable),
-          ),
-          button(
-            'delete',
-            Icons.delete_outline,
-            '删除未锁定片段',
-            editable.isEmpty ? null : widget.onRemove,
-          ),
-          button(
-            'lock',
-            lock || selected.isEmpty ? Icons.lock_outline : Icons.lock_open,
-            lock || selected.isEmpty ? '锁定片段' : '解锁片段',
-            selected.isEmpty
-                ? null
-                : () => _change(lock ? '锁定片段' : '解锁片段', () {
-                    for (final clip in selected) {
-                      clip.locked = lock;
-                    }
-                  }),
-          ),
-          button(
-            'hide',
-            hide || editable.isEmpty
-                ? Icons.visibility_off_outlined
-                : Icons.visibility_outlined,
-            hide || editable.isEmpty ? '隐藏片段' : '显示片段',
-            editable.isEmpty
-                ? null
-                : () => _change(hide ? '隐藏片段' : '显示片段', () {
-                    for (final clip in editable) {
-                      clip.hidden = hide;
-                    }
-                  }),
-          ),
+          for (final action in _clipActions(selected))
+            button(action.id, action.icon, action.label, action.run),
           button(
             'snap',
             Icons.align_horizontal_left,
@@ -379,14 +425,9 @@ class _TimelineTracksState extends State<TimelineTracks> {
             active: _snap,
           ),
           const VerticalDivider(indent: 10, endIndent: 10),
-          button('zoom-out', Icons.remove, '缩小', () => _zoomTo(_scale / 1.6)),
-          button(
-            'zoom-fit',
-            Icons.fit_screen_outlined,
-            '显示全部',
-            () => _zoomTo(_fit, start: 0),
-          ),
-          button('zoom-in', Icons.add, '放大', () => _zoomTo(_scale * 1.6)),
+          button('zoom-out', Icons.remove, '缩小', zoomOut),
+          button('zoom-fit', Icons.fit_screen_outlined, '显示全部', zoomFit),
+          button('zoom-in', Icons.add, '放大', zoomIn),
           button(
             'zoom-scene',
             Icons.center_focus_strong,
@@ -421,55 +462,36 @@ class _TimelineTracksState extends State<TimelineTracks> {
     child: Column(
       children: [
         _toolbar(),
-        Expanded(
-          child: Row(
-            children: [
-              const _TrackLabels(),
-              Expanded(
-                child: LayoutBuilder(
-                  builder: (_, constraints) {
-                    _view = constraints.maxWidth;
-                    _scale = math.max(
-                      _fit,
-                      _zoom ??
-                          (_duration > 90
-                              ? math.max(1280, _view * 1.35) / _duration
-                              : _fit),
-                    );
-                    final width = math.max(_view, _scale * _duration + 2);
-                    return ScrollConfiguration(
-                      behavior: ScrollConfiguration.of(context)
-                          .copyWith(scrollbars: false),
-                      child: Scrollbar(
-                        controller: _scroll,
-                        thumbVisibility: true,
-                        child: SingleChildScrollView(
-                          key: const ValueKey('timeline-scroll'),
-                          controller: _scroll,
-                          scrollDirection: Axis.horizontal,
-                          child: SizedBox(
-                            width: width,
-                            // Reclaim shortcuts after the inspector's tap-outside
-                            // handler releases the active text field.
-                            child: TapRegion(
-                              onTapInside: (_) =>
-                                  Focus.of(context).requestFocus(),
-                              child: ListenableBuilder(
-                                listenable: _scroll,
-                                builder: (_, _) => _trackSurface(width),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ),
-            ],
-          ),
-        ),
+        Expanded(child: LayoutBuilder(builder: _rows)),
       ],
     ),
   );
+
+  Widget _rows(BuildContext context, BoxConstraints bounds) {
+    // Expanding the timeline should expose more tracks, not just taller clips.
+    final viewport = bounds.maxHeight - _trackTop - _gutter;
+    final rowHeight = math.min(40.4, viewport / _visibleRows);
+    _followSelectedRow(rowHeight, viewport);
+    final view = bounds.maxWidth - _labelWidth - _gutter;
+    if (_view != 0 && _view != view) _revealAfterLayout();
+    _view = view;
+    _scale = math.max(
+      _fit,
+      _zoom ??
+          (_duration > 90 ? math.max(1280, _view * 1.35) / _duration : _fit),
+    );
+    final width = math.max(_view, _scale * _duration + 2);
+    return TapRegion(
+      // Reclaim shortcuts after the inspector's tap-outside handler releases
+      // the active text field. This includes layer controls and drag handles.
+      onTapInside: (_) => Focus.of(context).requestFocus(),
+      child: ScrollConfiguration(
+        behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+        child: ListenableBuilder(
+          listenable: _scroll,
+          builder: (_, _) => _trackSurface(width, rowHeight),
+        ),
+      ),
+    );
+  }
 }

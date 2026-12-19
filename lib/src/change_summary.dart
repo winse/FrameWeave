@@ -34,8 +34,35 @@ class TimelineChangeSummary {
         'height',
         'opacity',
         'zIndex',
+        'trackId',
+        'muted',
+        'volume',
       ],
     );
+    _compareCollection(
+      changes,
+      before['tracks'],
+      after['tracks'],
+      idKey: 'id',
+      kind: 'track',
+      fields: const ['label', 'kind', 'hidden', 'muted', 'volume'],
+    );
+    // Report a stack move once, without describing every row below a newly
+    // inserted or removed row as a separate change.
+    final oldTracks = _index(before['tracks'], 'id');
+    final newTracks = _index(after['tracks'], 'id');
+    final previous = oldTracks.keys.where(newTracks.containsKey).toList();
+    final current = newTracks.keys.where(oldTracks.containsKey).toList();
+    if (!_same(previous, current)) {
+      changes.add({
+        'type': 'updated',
+        'target': 'track',
+        'field': 'order',
+        'before': oldTracks.keys.toList(),
+        'after': newTracks.keys.toList(),
+        'text': '图层顺序已调整（从上到下）',
+      });
+    }
     _compareCollection(
       changes,
       before['annotations'],
@@ -92,7 +119,13 @@ class TimelineChangeSummary {
                 field == 'sourceInSeconds' ||
                 field == 'sourceOutSeconds',
           )) {
-        reviewItems.add('确认视频片段的时间范围和源入点、源出点。');
+        reviewItems.add('确认片段的时间范围和源入点、源出点。');
+      }
+      if (target == 'track' ||
+          (target == 'clip' &&
+              fields is List &&
+              fields.any(const {'trackId', 'muted', 'volume'}.contains))) {
+        reviewItems.add('确认图层叠放顺序、可见性和混音音量。');
       }
       if (target == 'annotation') {
         reviewItems.add('在预览画面确认标注区域、标签和说明。');
@@ -198,6 +231,8 @@ class TimelineChangeSummary {
     switch (kind) {
       case 'clip':
         return 'Clip';
+      case 'track':
+        return '图层';
       case 'annotation':
         return '标注';
       case 'ai_request':

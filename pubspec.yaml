@@ -1,5 +1,5 @@
-name: bootcamp_video_studio
-description: Independent Bootcamp Video Studio timeline editor.
+name: frameweave_studio
+description: FrameWeave Studio — a desktop multitrack video editor with local MCP tools.
 publish_to: none
 version: 0.1.0+1
 

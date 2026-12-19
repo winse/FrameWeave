@@ -1,7 +1,7 @@
-import 'package:bootcamp_video_studio/main.dart';
-import 'package:bootcamp_video_studio/src/course_structure.dart';
-import 'package:bootcamp_video_studio/src/repository.dart';
-import 'package:bootcamp_video_studio/src/timeline_models.dart';
+import 'package:frameweave_studio/main.dart';
+import 'package:frameweave_studio/src/course_structure.dart';
+import 'package:frameweave_studio/src/repository.dart';
+import 'package:frameweave_studio/src/timeline_models.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -15,7 +15,7 @@ StudioLesson _lesson(int number, double duration) => StudioLesson(
   audioPath: '',
   metadataPath: '',
   assets: const [],
-  timeline: BootcampTimelineProject.empty()..durationSeconds = duration,
+  timeline: FrameWeaveTimelineProject.empty()..durationSeconds = duration,
   metadataExtras: {
     'scriptScenes': [
       {
@@ -28,13 +28,13 @@ StudioLesson _lesson(int number, double duration) => StudioLesson(
   },
 );
 
-BootcampTimelineClip _clip(String id, double start, double duration) =>
-    BootcampTimelineClip(
+FrameWeaveTimelineClip _clip(String id, double start, double duration) =>
+    FrameWeaveTimelineClip(
       id: id,
       assetId: id,
       label: id,
       path: '',
-      kind: BootcampTimelineAssetKind.video,
+      kind: FrameWeaveTimelineAssetKind.video,
       startSeconds: start,
       durationSeconds: duration,
       sourceInSeconds: 2,
@@ -42,7 +42,7 @@ BootcampTimelineClip _clip(String id, double start, double duration) =>
       sourceDurationSeconds: duration + 8,
     );
 
-BootcampAnnotationRegion _region() => BootcampAnnotationRegion(
+FrameWeaveAnnotationRegion _region() => FrameWeaveAnnotationRegion(
   id: 'precise',
   note: 'Original note',
   startSeconds: 1.234567890123,
@@ -444,6 +444,29 @@ void main() {
   );
 
   testWidgets(
+    'active sound clip and playhead stay in view after switching lessons or shrinking the window',
+    (tester) async {
+      final lessons = [_lesson(1, 100), _lesson(2, 36)];
+      lessons.last.timeline.clips.add(
+        _clip('music', 0, 36)..kind = FrameWeaveTimelineAssetKind.audio,
+      );
+      const wide = Size(1160, 800);
+      await _pump(tester, lessons, size: wide);
+      await _pump(tester, lessons, current: 1, size: wide);
+      await tester.pumpAndSettle();
+      expect(key('timeline-clip-music').hitTestable(), findsOneWidget);
+      await _pump(tester, lessons, size: wide, current: 1, time: 23);
+      await tester.pumpAndSettle();
+      await tester.binding.setSurfaceSize(const Size(640, 340));
+      await tester.pumpAndSettle();
+      final view = tester.getRect(key('timeline-scroll'));
+      final x = tester.getCenter(key('timeline-playhead')).dx;
+      expect(x, inInclusiveRange(view.left, view.right));
+      expect(key('timeline-clip-music').hitTestable(), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'global seeks skip unknown courses; repeated scene IDs have one active owner',
     (tester) async {
       final lessons = [
@@ -524,7 +547,7 @@ void main() {
       final lesson = _lesson(1, 20);
       lesson.timeline.clips.add(_clip('cut', 1, 8));
       lesson.timeline.annotations.add(
-        BootcampAnnotationRegion(
+        FrameWeaveAnnotationRegion(
           id: 'box',
           startSeconds: 0,
           endSeconds: 10,
@@ -559,7 +582,7 @@ void main() {
         sourcePath: 'demo.vtt',
       );
       lesson.timeline.annotations.add(
-        BootcampAnnotationRegion(
+        FrameWeaveAnnotationRegion(
           id: 'box',
           label: 'Review',
           startSeconds: 3.5,

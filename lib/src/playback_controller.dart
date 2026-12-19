@@ -11,7 +11,7 @@ import 'timeline_models.dart';
 /// media adapter receives source times.
 class PlaybackController extends ChangeNotifier {
   PlaybackController({
-    required BootcampTimelineProject Function() project,
+    required FrameWeaveTimelineProject Function() project,
     required bool enablePreview,
     required double initialPosition,
     this._onEnded,
@@ -24,15 +24,17 @@ class PlaybackController extends ChangeNotifier {
            .clamp(0, project().durationSeconds)
            .toDouble();
 
-  final BootcampTimelineProject Function() _project;
+  final FrameWeaveTimelineProject Function() _project;
   final PlaybackMedia Function()? _createMedia;
   final VoidCallback? _onEnded;
-  PlaybackMedia? _media;
+  final _decoders = <_Decoder>{};
+  Map<FrameWeaveTimelineClip, _Cue> _mix = {};
+  _Cue? _master;
+  double _cut = 0;
   Timer? _clock;
   Future<void> _pending = Future.value();
   int _revision = 0;
   bool _disposed = false;
-  BootcampTimelineClip? _video;
   bool _playing = false;
   double _position;
   String? _error;
@@ -41,11 +43,22 @@ class PlaybackController extends ChangeNotifier {
   double get position => _position;
   bool get playing => _playing;
   String? get error => _error;
-  bool get videoReady => _video != null;
-  BootcampTimelineClip? get activeVideo => _video;
-  VideoController? get videoController =>
-      videoReady ? _media?.videoController : null;
   bool get looping => _loop != null;
+  bool get audioReady => _mix.values.any((c) => c.ready && c.decoder.audioOnly);
+  bool get videoReady => activeVideo != null;
+  FrameWeaveTimelineClip? get activeVideo => _mix.values
+      .where((c) => c.ready && !c.decoder.audioOnly)
+      .lastOrNull
+      ?.clip;
+  VideoController? get videoController =>
+      _mix[activeVideo]?.decoder.media.videoController;
+
+  VideoController? videoControllerFor(FrameWeaveTimelineClip clip) {
+    final cue = _mix[clip];
+    return cue != null && cue.ready && !cue.decoder.audioOnly
+        ? cue.decoder.media.videoController
+        : null;
+  }
 
   double get _frameSeconds {
     final fps = _project().fps;
@@ -53,7 +66,7 @@ class PlaybackController extends ChangeNotifier {
   }
 
   Future<void> initialize() => _locate(_position, play: false, announce: false);
-  Future<void> refresh() => seek(_position);
+  Future<void> refresh() => _locate(_position, play: _playing, carry: true);
   Future<void> seek(double seconds) => _locate(seconds, play: _playing);
 
   Future<void> toggle() {
@@ -87,6 +100,7 @@ class PlaybackController extends ChangeNotifier {
     double seconds, {
     required bool play,
     bool keepFrame = false,
+    bool carry = false,
     bool announce = true,
   }) {
     if (_disposed) return _pending;
@@ -98,107 +112,224 @@ class PlaybackController extends ChangeNotifier {
       target = loop.start;
     }
     _clock?.cancel();
-    if (!keepFrame || target != _position) _video = null;
+    final retainFrame = keepFrame && target == _position;
     _position = target;
     _playing = play && target < duration;
     _error = null;
 
-    // Announce intent immediately, but serialize native operations. A newer
-    // request invalidates both pending work and callbacks already in flight.
+    // Replace the cue map synchronously so stale callbacks can't move the
+    // playhead, even while a superseded native open is still completing.
     final revision = ++_revision;
-    final task = _pending = _pending.then((_) async {
-      if (revision != _revision) return;
-      try {
-        await _sync(revision);
-      } catch (error) {
-        _fail(revision, error);
-      }
-    });
+    final task = _pending = _sync(
+      revision,
+      carry: carry && _playing && target == seconds,
+      keepFrame: retainFrame,
+    ).catchError((Object error) => _fail(revision, error));
     if (announce) notifyListeners();
     return task;
   }
 
-  Future<void> _sync(int revision) async {
-    await _media?.pause();
-    if (revision != _revision || (!_playing && videoReady)) return;
+  _Decoder _create(FrameWeaveTimelineClip clip) {
+    final media = _createMedia!();
+    final decoder = _Decoder(
+      media,
+      audioOnly:
+          media is LayerPlaybackMedia &&
+          clip.kind == FrameWeaveTimelineAssetKind.audio,
+    );
+    _decoders.add(decoder);
+    return decoder;
+  }
+
+  /// Keep a decoder through unrelated cuts, but never share one between
+  /// overlapping clips, even if they refer to the very same file.
+  Set<_Decoder> _plan({required bool carry, required bool keepFrame}) {
     final project = _project();
     final duration = project.durationSeconds;
     final last = _position == duration;
-    var end = _playing ? _loop?.end ?? duration : duration;
-    final videos = project.visibleClips.where(
-      (clip) =>
-          clip.kind == BootcampTimelineAssetKind.video && clip.path.isNotEmpty,
-    );
-    BootcampTimelineClip? active;
-    if (_createMedia != null) {
-      for (final clip in videos) {
-        final coversEnd =
-            last && clip.startSeconds < duration && clip.endSeconds >= duration;
-        if ((clip.isVisibleAt(_position) || coversEnd) &&
-            (active == null || clip.zIndex >= active.zIndex)) {
-          active = clip;
-        }
-      }
-      if (active != null) end = math.min(end, active.endSeconds);
-      // Re-evaluate the visible layer at the next cut, not on every tick.
-      for (final clip in videos) {
-        if (clip.startSeconds > _position &&
-            (active == null || clip.zIndex >= active.zIndex)) {
-          end = math.min(end, clip.startSeconds);
-        }
-      }
-    }
+    final horizon = _playing ? _loop?.end ?? duration : duration;
+    final layers = _createMedia == null
+        ? <FrameWeaveTimelineClip>[]
+        : project.layersWhere((clip) {
+            if (clip.path.isEmpty || clip.startSeconds >= horizon) return false;
+            final video = clip.kind == FrameWeaveTimelineAssetKind.video;
+            final audio = clip.kind == FrameWeaveTimelineAssetKind.audio;
+            if (!video && !(audio && !last && project.audioGainFor(clip) > 0)) {
+              return false;
+            }
+            final end = _mediaEnd(clip);
+            return last ? end >= duration : end > _position;
+          }).toList();
+    final active = layers
+        .where((clip) => clip.startSeconds <= _position)
+        .toList();
+    if (_decoders.isEmpty && active.isNotEmpty) _create(active.first);
 
-    void advance(double value) => _advance(revision, value, end);
-    if (active == null) {
-      if (_playing) {
-        const period = Duration(milliseconds: 16);
-        final origin = _position;
-        _clock = Timer.periodic(period, (timer) {
-          advance(origin + timer.tick * period.inMilliseconds / 1000);
-        });
-      }
-      if (videoReady) {
-        _video = null;
-        notifyListeners();
-      }
-      return;
-    }
-
-    // Freeze the mapping, not the mutable clip. At the end marker, display
-    // the last frame only if this video actually reaches the end of the lesson.
-    final offset = active.sourceInSeconds - active.startSeconds;
-    final frame = last
-        ? math.max(active.startSeconds, duration - _frameSeconds)
-        : _position;
-    Duration source(double t) => Duration(
-      microseconds: ((t + offset) * Duration.microsecondsPerSecond).round(),
-    );
-    final media = _media ??= _createMedia!();
-    await media.cue(
-      active.path,
-      source(frame),
-      source(end),
-      (e) => _fail(revision, e),
-    );
-    if (revision != _revision) return;
-    if (_playing) {
-      await media.play(
-        (t) =>
-            advance(t.inMicroseconds / Duration.microsecondsPerSecond - offset),
-        () => advance(end),
+    // A legacy PlaybackMedia factory can return the same video-only instance
+    // every time. Respect its single-picture contract and cue to the next cut.
+    final single =
+        _decoders.isNotEmpty && _decoders.first.media is! LayerPlaybackMedia;
+    if (single) {
+      active.removeWhere(
+        (clip) => clip.kind != FrameWeaveTimelineAssetKind.video,
       );
+      if (active.length > 1) active.removeRange(0, active.length - 1);
+    }
+    _cut = horizon;
+    for (final clip in layers.reversed) {
+      if (single && clip == active.lastOrNull) break;
+      if (clip.startSeconds > _position &&
+          (!single || clip.kind == FrameWeaveTimelineAssetKind.video)) {
+        _cut = math.min(_cut, clip.startSeconds);
+      }
+    }
+
+    final spare = _decoders.toSet();
+    for (final clip in active) {
+      final decoder = _mix[clip]?.decoder;
+      if (decoder != null && decoder.accepts(clip)) spare.remove(decoder);
+    }
+    final next = <FrameWeaveTimelineClip, _Cue>{};
+    for (final clip in active) {
+      final old = _mix[clip];
+      final decoder = old != null && old.decoder.accepts(clip)
+          ? old.decoder
+          : spare.where((d) => d.accepts(clip)).firstOrNull ?? _create(clip);
+      spare.remove(decoder);
+      final end = math.min(_mediaEnd(clip), single ? _cut : horizon);
+      _cut = math.min(_cut, end);
+      final gain = project.audioGainFor(clip);
+      final offset = clip.sourceInSeconds - clip.startSeconds;
+      if (carry &&
+          old != null &&
+          old.running &&
+          old.decoder == decoder &&
+          old.path == clip.path &&
+          old.offset == offset &&
+          old.end == end) {
+        next[clip] = old..gain = gain;
+      } else {
+        next[clip] = _Cue(clip, decoder, offset, end, gain)
+          ..ready =
+              keepFrame && old != null && old.ready && old.decoder == decoder;
+      }
+    }
+    _mix = next;
+    return spare;
+  }
+
+  Future<void> _sync(
+    int revision, {
+    required bool carry,
+    required bool keepFrame,
+  }) async {
+    final origin = _position;
+    final spare = _plan(carry: carry, keepFrame: keepFrame);
+    final opening = _mix.values.where((cue) => !cue.running).toList();
+    final continuing = _mix.values.where((cue) => cue.running).toList();
+    _master = _chooseMaster(continuing);
+    for (final decoder in spare) {
+      if (decoder.media is LayerPlaybackMedia) {
+        // Its callbacks are already detached from the mix. An obsolete open
+        // or texture teardown must not delay the next seek.
+        unawaited(_retire(decoder));
+      } else {
+        await decoder.run(decoder.media.pause);
+      }
+    }
+    await Future.wait([
+      for (final cue in continuing)
+        cue.decoder.run(() async {
+          if (_current(cue)) await cue.decoder.configure(cue.gain);
+        }),
+      for (final cue in opening) _prepare(cue, origin),
+    ], eagerError: true);
+    if (revision != _revision) return;
+
+    if (_playing && _mix.isEmpty) {
+      const period = Duration(milliseconds: 16);
+      _clock = Timer.periodic(period, (timer) {
+        if (revision == _revision) {
+          _advance(origin + timer.tick * period.inMilliseconds / 1000);
+        }
+      });
+    } else if (_playing) {
+      // A continuous bed may have advanced while another file was opening.
+      // Catch up the newcomers, not the running players.
+      if (_position - origin > _frameSeconds) {
+        await Future.wait([
+          for (final cue in opening) _prepare(cue, _position),
+        ]);
+        if (revision != _revision) return;
+      }
+      _master ??= _chooseMaster(opening);
+      await Future.wait([
+        for (final cue in opening) _play(cue),
+      ], eagerError: true);
       if (revision != _revision) return;
     }
-    _video = active;
+    for (final cue in opening) {
+      cue.ready = true;
+      cue.running = _playing;
+    }
     notifyListeners();
   }
 
-  void _advance(int revision, double value, double end) {
-    if (revision != _revision || !_playing) return;
-    if (value >= end) {
-      final ended = !looping && end >= _project().durationSeconds;
-      unawaited(seek(end)); // Also wraps at a loop's exclusive end.
+  bool _current(_Cue cue) => _mix[cue.clip] == cue;
+
+  Future<void> _prepare(_Cue cue, double position) => cue.decoder.run(() async {
+    if (!_current(cue)) return;
+    final media = cue.decoder.media;
+    await media.pause();
+    if (!_current(cue) || (!_playing && cue.ready)) return;
+    await cue.decoder.configure(cue.gain);
+    if (!_current(cue)) return;
+    // Only a video that reaches the lesson end is cued at the last frame.
+    final frame = position == _project().durationSeconds
+        ? math.max(cue.clip.startSeconds, position - _frameSeconds)
+        : position;
+    await media.cue(cue.path, cue.source(frame), cue.source(cue.end), (
+      message,
+    ) {
+      if (_current(cue)) _fail(_revision, message);
+    });
+  });
+
+  // Use one native clock: keep it while possible, then prefer the longest
+  // remaining clip. A secondary decoder's position cannot race the playhead.
+  _Cue? _chooseMaster(List<_Cue> cues) {
+    if (cues.contains(_master)) return _master;
+    _Cue? result;
+    for (final cue in cues) {
+      if (result == null || cue.end > result.end) result = cue;
+    }
+    return result;
+  }
+
+  Future<void> _play(_Cue cue) => cue.decoder.run(() async {
+    if (!_current(cue)) return;
+    await cue.decoder.media.play(
+      (source) {
+        if (_master == cue) {
+          _advance(
+            source.inMicroseconds / Duration.microsecondsPerSecond - cue.offset,
+          );
+        }
+      },
+      () {
+        if (_current(cue) && (cue == _master || cue.end <= _cut)) {
+          cue.running = false;
+          _advance(cue.end);
+        }
+      },
+    );
+  });
+
+  void _advance(double value) {
+    if (!_playing) return;
+    if (value >= _cut) {
+      final ended = !looping && _cut >= _project().durationSeconds;
+      unawaited(_locate(_cut, play: true, carry: true));
       if (ended && !_disposed) _onEnded?.call();
     } else if (value > _position) {
       _position = value;
@@ -209,23 +340,25 @@ class PlaybackController extends ChangeNotifier {
   void _fail(int revision, Object error) {
     if (revision != _revision) return;
     _release();
-    _error = '视频预览失败：$error';
+    _error = '媒体预览失败：$error';
     notifyListeners();
+  }
+
+  Future<void> _retire(_Decoder decoder) {
+    _decoders.remove(decoder);
+    return decoder.run(decoder.media.dispose).catchError((Object e) {
+      debugPrint('释放播放器失败：$e');
+    });
   }
 
   void _release() {
     ++_revision;
     _clock?.cancel();
     _playing = false;
-    _video = null;
-    final media = _media;
-    _media = null;
-    if (media != null) {
-      unawaited(
-        _pending.then((_) => media.dispose()).catchError((Object e) {
-          debugPrint('释放播放器失败：$e');
-        }),
-      );
+    _master = null;
+    _mix.clear();
+    for (final decoder in _decoders.toList()) {
+      unawaited(_retire(decoder));
     }
   }
 
@@ -234,5 +367,63 @@ class PlaybackController extends ChangeNotifier {
     _disposed = true;
     _release();
     super.dispose();
+  }
+}
+
+// Match the export window even for unnormalised edits with a shorter trim.
+double _mediaEnd(FrameWeaveTimelineClip clip) {
+  final end = math.min(
+    clip.effectiveSourceOutSeconds,
+    clip.sourceDurationSeconds ?? double.infinity,
+  );
+  return end < clip.sourceInSeconds + clip.durationSeconds
+      ? clip.startSeconds + (end - clip.sourceInSeconds)
+      : clip.endSeconds;
+}
+
+/// Freeze each source mapping independently of subsequent edits to its clip.
+class _Cue {
+  _Cue(this.clip, this.decoder, this.offset, this.end, this.gain)
+    : path = clip.path;
+
+  final FrameWeaveTimelineClip clip;
+  final String path;
+  final _Decoder decoder;
+  final double offset;
+  final double end;
+  double gain;
+  bool ready = false;
+  bool running = false;
+
+  Duration source(double seconds) => Duration(
+    microseconds: ((seconds + offset) * Duration.microsecondsPerSecond).round(),
+  );
+}
+
+/// Serialize operations per native player, not per lesson. A slow open must
+/// not delay pausing or disposing other players that are already audible.
+class _Decoder {
+  _Decoder(this.media, {required this.audioOnly});
+  final PlaybackMedia media;
+  final bool audioOnly;
+  double? _gain;
+  Future<void> _tail = Future.value();
+
+  bool accepts(FrameWeaveTimelineClip clip) =>
+      audioOnly == (clip.kind == FrameWeaveTimelineAssetKind.audio);
+
+  Future<void> configure(double gain) async {
+    final player = media;
+    if (player is LayerPlaybackMedia && gain != _gain) {
+      await player.configure(audioOnly: audioOnly, gain: gain);
+      _gain = gain;
+    }
+  }
+
+  Future<void> run(Future<void> Function() action) {
+    final task = _tail.then((_) => action());
+    // Report errors to the caller but leave the queue usable for cleanup.
+    _tail = task.catchError((Object _) {});
+    return task;
   }
 }

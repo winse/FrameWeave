@@ -1,15 +1,15 @@
 part of 'timeline_editor.dart';
 
 extension _EditorPreview on _TimelineEditorState {
-  Widget _layerContent(BootcampTimelineClip clip, VideoController? video) {
-    if (clip.kind == BootcampTimelineAssetKind.video) {
+  Widget _layerContent(FrameWeaveTimelineClip clip, VideoController? video) {
+    if (clip.kind == FrameWeaveTimelineAssetKind.video) {
       return Video(
         controller: video!,
         controls: NoVideoControls,
         fit: BoxFit.fill,
       );
     }
-    if (clip.kind == BootcampTimelineAssetKind.image) {
+    if (clip.kind == FrameWeaveTimelineAssetKind.image) {
       return Image.file(
         File(clip.path),
         fit: BoxFit.fill,
@@ -31,24 +31,35 @@ extension _EditorPreview on _TimelineEditorState {
     );
   }
 
-  Widget _previewPanel() {
+  Widget _previewPanel({required bool compact}) {
+    final fullscreen = widget.previewFullscreen;
+    final drawing = _drawAnnotation && !fullscreen;
     final subtitle = widget.lesson.subtitleAt(_playhead);
-    final video = _playback.videoController;
-    final overlays = project.layersWhere(
-      (clip) =>
-          (video != null && identical(clip, _playback.activeVideo)) ||
-          (clip.isVisibleAt(_playhead) &&
-              (clip.kind == BootcampTimelineAssetKind.text ||
-                  clip.kind == BootcampTimelineAssetKind.subtitle ||
-                  (clip.kind == BootcampTimelineAssetKind.image &&
-                      clip.path.isNotEmpty))),
-    );
-    return Container(
-      padding: const EdgeInsets.fromLTRB(18, 15, 18, 10),
-      color: const Color(0xff0d1117),
+    final videos = <FrameWeaveTimelineClip, VideoController>{};
+    final overlays = project.layersWhere((clip) {
+      if (clip.kind == FrameWeaveTimelineAssetKind.video) {
+        final controller = _playback.videoControllerFor(clip);
+        if (controller == null) return false;
+        videos[clip] = controller;
+        return true;
+      }
+      return clip.isVisibleAt(_playhead) &&
+          (clip.kind == FrameWeaveTimelineAssetKind.text ||
+              clip.kind == FrameWeaveTimelineAssetKind.subtitle ||
+              (clip.kind == FrameWeaveTimelineAssetKind.image &&
+                  clip.path.isNotEmpty));
+    });
+    final panel = Container(
+      padding: fullscreen
+          ? EdgeInsets.zero
+          : compact
+          ? const EdgeInsets.symmetric(horizontal: 10, vertical: 4)
+          : const EdgeInsets.fromLTRB(18, 15, 18, 10),
+      color: fullscreen ? Colors.black : const Color(0xff0d1117),
       child: Column(
         children: [
-          if (widget.selectedScene != null)
+          // The scene is also shown in the rail, inspector and tracks.
+          if (!fullscreen && !compact && widget.selectedScene != null)
             Container(
               width: double.infinity,
               margin: const EdgeInsets.only(bottom: 10),
@@ -90,12 +101,15 @@ extension _EditorPreview on _TimelineEditorState {
                 ],
               ),
             ),
-          if (subtitle != null)
+          if (!fullscreen && subtitle != null)
             Container(
               key: const ValueKey('active-subtitle-cue'),
               width: double.infinity,
               margin: const EdgeInsets.only(bottom: 8),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              padding: EdgeInsets.symmetric(
+                horizontal: 10,
+                vertical: compact ? 3 : 7,
+              ),
               decoration: BoxDecoration(
                 color: const Color(0xff201d35),
                 borderRadius: BorderRadius.circular(6),
@@ -122,6 +136,8 @@ extension _EditorPreview on _TimelineEditorState {
               ),
             ),
           Expanded(
+            // Keep the video subtree mounted when the headers or controls change.
+            key: const ValueKey('preview-viewport'),
             child: Center(
               child: AspectRatio(
                 aspectRatio: project.canvasWidth / project.canvasHeight,
@@ -135,15 +151,22 @@ extension _EditorPreview on _TimelineEditorState {
                       key: const ValueKey('preview-canvas-stack'),
                       fit: StackFit.expand,
                       children: [
-                        Container(color: const Color(0xff05070a)),
-                        if (!_playback.videoReady &&
-                            (overlays.isEmpty || _playback.error != null))
+                        ColoredBox(
+                          color: fullscreen
+                              ? Colors.black
+                              : const Color(0xff05070a),
+                        ),
+                        if (overlays.isEmpty)
                           Center(
                             child: Padding(
                               padding: const EdgeInsets.all(8),
                               child: Text(
                                 _playback.error ??
-                                    (widget.lesson.hasDuration
+                                    (_playback.audioReady
+                                        ? (_playback.playing
+                                              ? '正在播放音频'
+                                              : '音频已就绪')
+                                        : widget.lesson.hasDuration
                                         ? '当前时间没有视频画面'
                                         : '时长未知 · 添加素材开始编辑'),
                                 maxLines: 3,
@@ -168,7 +191,20 @@ extension _EditorPreview on _TimelineEditorState {
                             child: IgnorePointer(
                               child: Opacity(
                                 opacity: clip.opacity,
-                                child: _layerContent(clip, video),
+                                child: _layerContent(clip, videos[clip]),
+                              ),
+                            ),
+                          ),
+                        if (overlays.isNotEmpty && _playback.error != null)
+                          Align(
+                            alignment: Alignment.topCenter,
+                            child: ColoredBox(
+                              color: Colors.black87,
+                              child: Text(
+                                _playback.error!,
+                                style: const TextStyle(color: Colors.orange),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
                               ),
                             ),
                           ),
@@ -180,7 +216,7 @@ extension _EditorPreview on _TimelineEditorState {
                               (annotation) => Positioned.fromRect(
                                 rect: _annotationRect(annotation, size),
                                 child: IgnorePointer(
-                                  ignoring: _drawAnnotation,
+                                  ignoring: fullscreen || drawing,
                                   child: Listener(
                                     key: ValueKey(
                                       'annotation-box-${annotation.id}',
@@ -245,21 +281,22 @@ extension _EditorPreview on _TimelineEditorState {
                                                 ),
                                               ),
                                             ),
-                                            Positioned(
-                                              right: 0,
-                                              bottom: 0,
-                                              width: 16,
-                                              height: 16,
-                                              child: MouseRegion(
-                                                cursor: SystemMouseCursors
-                                                    .resizeDownRight,
-                                                child: SizedBox.expand(
-                                                  key: ValueKey(
-                                                    'annotation-resize-${annotation.id}',
+                                            if (!fullscreen)
+                                              Positioned(
+                                                right: 0,
+                                                bottom: 0,
+                                                width: 16,
+                                                height: 16,
+                                                child: MouseRegion(
+                                                  cursor: SystemMouseCursors
+                                                      .resizeDownRight,
+                                                  child: SizedBox.expand(
+                                                    key: ValueKey(
+                                                      'annotation-resize-${annotation.id}',
+                                                    ),
                                                   ),
                                                 ),
                                               ),
-                                            ),
                                           ],
                                         ),
                                       ),
@@ -268,7 +305,7 @@ extension _EditorPreview on _TimelineEditorState {
                                 ),
                               ),
                             ),
-                        if (_drawAnnotation && _draftAnnotation == null)
+                        if (drawing && _draftAnnotation == null)
                           const Align(
                             alignment: Alignment.topCenter,
                             child: ColoredBox(
@@ -279,7 +316,7 @@ extension _EditorPreview on _TimelineEditorState {
                               ),
                             ),
                           ),
-                        if (_draftAnnotation != null)
+                        if (drawing && _draftAnnotation != null)
                           Positioned(
                             left: _draftAnnotation!.left * size.width,
                             top: _draftAnnotation!.top * size.height,
@@ -296,23 +333,21 @@ extension _EditorPreview on _TimelineEditorState {
                               ),
                             ),
                           ),
+                        if (drawing)
+                          Listener(
+                            key: const ValueKey('annotation-draw-overlay'),
+                            behavior: HitTestBehavior.opaque,
+                            onPointerDown: (event) =>
+                                _startDraw(event.localPosition, size),
+                            onPointerMove: (event) =>
+                                _updateDraw(event.localPosition, size),
+                            onPointerUp: (_) => _finishDraw(),
+                            onPointerCancel: (_) => _setDrawAnnotation(false),
+                          ),
                       ],
                     );
-                    if (!_drawAnnotation) {
-                      return KeyedSubtree(
-                        key: const ValueKey('preview-canvas'),
-                        child: canvas,
-                      );
-                    }
-                    return Listener(
-                      key: const ValueKey('annotation-draw-overlay'),
-                      behavior: HitTestBehavior.opaque,
-                      onPointerDown: (event) =>
-                          _startDraw(event.localPosition, size),
-                      onPointerMove: (event) =>
-                          _updateDraw(event.localPosition, size),
-                      onPointerUp: (_) => _finishDraw(),
-                      onPointerCancel: (_) => _setDrawAnnotation(false),
+                    return KeyedSubtree(
+                      key: const ValueKey('preview-canvas'),
                       child: canvas,
                     );
                   },
@@ -320,26 +355,77 @@ extension _EditorPreview on _TimelineEditorState {
               ),
             ),
           ),
-          const SizedBox(height: 8),
-          _transport(),
+          if (!fullscreen) ...[
+            SizedBox(height: compact ? 4 : 8),
+            _transport(compact: compact),
+          ],
         ],
       ),
     );
+    return Stack(
+      fit: StackFit.expand,
+      children: [panel, if (fullscreen) _fullscreenOverlay(subtitle)],
+    );
   }
 
-  Widget _transport() {
+  Widget _fullscreenOverlay(StudioSubtitleCue? subtitle) => Positioned(
+    left: 16,
+    right: 16,
+    bottom: 16,
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (subtitle != null)
+          Container(
+            key: const ValueKey('active-subtitle-cue'),
+            margin: const EdgeInsets.only(bottom: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+            decoration: BoxDecoration(
+              color: Colors.black87,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Text(
+              subtitle.text,
+              textAlign: TextAlign.center,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 20,
+                height: 1.3,
+              ),
+            ),
+          ),
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 720),
+          child: Material(
+            color: Colors.black.withValues(alpha: .7),
+            borderRadius: BorderRadius.circular(12),
+            child: _transport(),
+          ),
+        ),
+      ],
+    ),
+  );
+
+  Widget _transport({bool compact = false}) {
+    final fullscreen = widget.previewFullscreen;
     final scene = widget.selectedScene;
+    final drawLabel = _drawAnnotation ? '取消框选' : '框选标注';
+    void toggleDraw() => _setDrawAnnotation(!_drawAnnotation);
     return SizedBox(
-      height: 38,
+      height: fullscreen ? 48 : 38,
       child: Row(
         children: [
-          IconButton(
-            tooltip: '上一帧',
-            onPressed: () => _playback.step(-1),
-            icon: const Icon(Icons.skip_previous_rounded),
-          ),
+          if (!fullscreen)
+            IconButton(
+              tooltip: '上一帧',
+              onPressed: () => _playback.step(-1),
+              icon: const Icon(Icons.skip_previous_rounded),
+            ),
           IconButton(
             tooltip: _playback.playing ? '暂停' : '播放',
+            color: fullscreen ? Colors.white : null,
             onPressed: _playback.toggle,
             icon: Icon(
               _playback.playing
@@ -347,12 +433,13 @@ extension _EditorPreview on _TimelineEditorState {
                   : Icons.play_arrow_rounded,
             ),
           ),
-          IconButton(
-            tooltip: '下一帧',
-            onPressed: () => _playback.step(1),
-            icon: const Icon(Icons.skip_next_rounded),
-          ),
-          if (scene != null)
+          if (!fullscreen)
+            IconButton(
+              tooltip: '下一帧',
+              onPressed: () => _playback.step(1),
+              icon: const Icon(Icons.skip_next_rounded),
+            ),
+          if (!fullscreen && scene != null)
             IconButton(
               tooltip: '循环当前场景',
               color: _playback.looping ? const Color(0xffffc76f) : null,
@@ -367,24 +454,63 @@ extension _EditorPreview on _TimelineEditorState {
               alignment: Alignment.centerLeft,
               child: Text(
                 '${timecode(_playhead)} / ${widget.lesson.hasDuration ? timecode(project.durationSeconds) : "时长未知"}',
-                style: const TextStyle(
+                style: TextStyle(
+                  color: fullscreen ? Colors.white : null,
                   fontSize: 13,
-                  fontFeatures: [FontFeature.tabularFigures()],
+                  fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
             ),
           ),
-          IconButton(
-            tooltip: '检索字幕',
-            onPressed: _searchSubtitles,
-            icon: const Icon(Icons.manage_search_rounded),
-          ),
-          OutlinedButton.icon(
-            key: const ValueKey('draw-annotation-button'),
-            onPressed: () => _setDrawAnnotation(!_drawAnnotation),
-            icon: const Icon(Icons.crop_free, size: 16),
-            label: Text(_drawAnnotation ? '取消框选' : '框选标注'),
-          ),
+          if (fullscreen)
+            Expanded(
+              flex: 2,
+              child: Slider(
+                key: const ValueKey('preview-seek'),
+                max: project.durationSeconds,
+                value: _playhead,
+                onChanged: _seek,
+                semanticFormatterCallback: timecode,
+                activeColor: const Color(0xffaebdff),
+                inactiveColor: Colors.white30,
+              ),
+            )
+          else ...[
+            IconButton(
+              tooltip: '检索字幕',
+              onPressed: _searchSubtitles,
+              icon: const Icon(Icons.manage_search_rounded),
+            ),
+            if (compact)
+              IconButton(
+                key: const ValueKey('draw-annotation-button'),
+                tooltip: drawLabel,
+                onPressed: toggleDraw,
+                icon: Icon(
+                  _drawAnnotation ? Icons.close : Icons.crop_free,
+                  size: 18,
+                ),
+              )
+            else
+              OutlinedButton.icon(
+                key: const ValueKey('draw-annotation-button'),
+                onPressed: toggleDraw,
+                icon: const Icon(Icons.crop_free, size: 16),
+                label: Text(drawLabel),
+              ),
+          ],
+          if (widget.onTogglePreviewFullscreen != null)
+            IconButton(
+              key: const ValueKey('preview-fullscreen'),
+              tooltip: fullscreen ? '退出全屏预览' : '全屏预览',
+              color: fullscreen ? Colors.white : null,
+              onPressed: widget.onTogglePreviewFullscreen,
+              icon: Icon(
+                fullscreen
+                    ? Icons.fullscreen_exit_rounded
+                    : Icons.fullscreen_rounded,
+              ),
+            ),
         ],
       ),
     );

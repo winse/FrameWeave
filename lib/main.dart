@@ -1,7 +1,10 @@
 import 'package:bitsdojo_window/bitsdojo_window.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 
+import 'src/studio_identity.dart';
+import 'src/ui/studio_layout.dart';
 import 'src/ui/workspace.dart';
 export 'src/ui/workspace.dart' show StudioView, StudioShell, StudioLogoMark;
 export 'src/ui/timeline_editor.dart' show TimelineEditor;
@@ -11,13 +14,17 @@ void main() {
   MediaKit.ensureInitialized();
   runApp(const StudioApp());
   doWhenWindowReady(() {
-    appWindow.minSize = const Size(1100, 700);
-    appWindow.size = const Size(1440, 900);
-    appWindow.alignment = Alignment.center;
-    appWindow.title = 'Bootcamp Video Studio';
+    // The runner has already centred and fitted the window to the work area.
+    appWindow.minSize = BoxConstraints.loose(appWindow.size)
+        .constrain(const Size(800, 440));
+    appWindow.title = StudioIdentity.title;
     appWindow.show();
   });
 }
+
+Future<void> _setFullscreen(bool fullscreen) =>
+    const MethodChannel(StudioIdentity.windowChannel)
+        .invokeMethod<void>('setFullscreen', fullscreen);
 
 class StudioApp extends StatelessWidget {
   const StudioApp({super.key});
@@ -25,7 +32,7 @@ class StudioApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) => MaterialApp(
     debugShowCheckedModeBanner: false,
-    title: 'Bootcamp Video Studio',
+    title: StudioIdentity.title,
     theme: ThemeData(
       brightness: Brightness.dark,
       scaffoldBackgroundColor: const Color(0xff10141b),
@@ -46,6 +53,9 @@ class StudioApp extends StatelessWidget {
         contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
       ),
     ),
-    home: const StudioShell(),
+    home: StudioShell(
+      setFullscreen: _setFullscreen,
+      layoutFile: StudioLayout.localFile,
+    ),
   );
 }

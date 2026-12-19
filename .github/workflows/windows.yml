@@ -1,0 +1,73 @@
+name: Windows x64
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.5'
+          cache: true
+
+      - name: Enable Windows desktop
+        run: flutter config --enable-windows-desktop
+
+      - name: Restore locked dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Check formatting
+        run: dart format --output=none --set-exit-if-changed bin lib test
+
+      - name: Analyze
+        run: dart analyze
+
+      - name: Prepare media integration tests
+        run: |
+          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue) -or !(Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'FFmpeg installation failed' }
+          }
+          foreach ($tool in 'ffmpeg', 'ffprobe') {
+            & $tool -version
+            if ($LASTEXITCODE -ne 0) { throw "$tool is unavailable" }
+          }
+
+      - name: Test
+        run: flutter test --no-pub --reporter expanded
+
+      - name: Build Windows desktop
+        run: flutter build windows --release --no-pub
+
+      - name: Compile MCP server and package Windows runtime
+        run: ./tool/package-windows.ps1
+
+      - name: Upload ZIP and SHA-256
+        uses: actions/upload-artifact@v6
+        with:
+          name: FrameWeave-Windows-x64-${{ github.run_number }}-${{ github.run_attempt }}
+          path: |
+            build/dist/FrameWeave-*-windows-x64.zip
+            build/dist/FrameWeave-*-windows-x64.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30

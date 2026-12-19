@@ -25,12 +25,24 @@ class StudioAsset {
   final String id;
   final String label;
   final String path;
-  final BootcampTimelineAssetKind kind;
+  final FrameWeaveTimelineAssetKind kind;
   final bool? _exists;
 
   bool get exists => _exists ?? (path.isNotEmpty && File(path).existsSync());
 
-  BootcampTimelineAsset toTimelineAsset() => BootcampTimelineAsset(
+  /// The sound-only importer can also take the audio stream of a video.
+  static Set<String> extensionsFor(FrameWeaveTimelineAssetKind kind) =>
+      switch (kind) {
+        FrameWeaveTimelineAssetKind.audio => {
+          ..._audioExtensions,
+          ..._videoExtensions,
+        },
+        FrameWeaveTimelineAssetKind.video => _videoExtensions,
+        FrameWeaveTimelineAssetKind.image => _imageExtensions,
+        _ => const {},
+      };
+
+  FrameWeaveTimelineAsset toTimelineAsset() => FrameWeaveTimelineAsset(
     id: id,
     label: label,
     path: path,
@@ -56,16 +68,19 @@ class StudioLesson {
     this.durationKnown = true,
     this.manifestDuration,
     String? originalVideoPath,
-  }) : originalVideoPath = originalVideoPath ?? videoPath;
+    String? originalAudioPath,
+  }) : originalVideoPath = originalVideoPath ?? videoPath,
+       originalAudioPath = originalAudioPath ?? audioPath;
 
   final int number;
   final String slug;
   String title;
   final String originalVideoPath;
+  final String originalAudioPath;
   final double? manifestDuration;
   String videoPath;
   String audioPath;
-  BootcampTimelineProject timeline;
+  FrameWeaveTimelineProject timeline;
   List<StudioAsset> assets;
   final String metadataPath;
   Map<String, dynamic> metadataExtras;
@@ -90,7 +105,7 @@ class StudioLesson {
       timeline.clips.isNotEmpty ||
       timeline.annotations.isNotEmpty;
   double get courseDuration => hasDuration ? timeline.durationSeconds : 0;
-  List<BootcampTimelineAsset> get timelineAssets =>
+  List<FrameWeaveTimelineAsset> get timelineAssets =>
       assets.map((item) => item.toTimelineAsset()).toList();
 
   StudioCourseStructure get courseStructure {
@@ -133,14 +148,14 @@ class StudioLesson {
     if (readOnly) throw StateError('课程只读：$readError');
   }
 
-  void recordEdit(String label, BootcampTimelineProject before) {
+  void recordEdit(String label, FrameWeaveTimelineProject before) {
     requireWritable();
     if (!dirty) _savedHash ??= jsonHash(before.toJson());
     history.record(label, before);
     dirty = true;
   }
 
-  void replaceTimeline(BootcampTimelineProject candidate, String label) {
+  void replaceTimeline(FrameWeaveTimelineProject candidate, String label) {
     recordEdit(label, timeline.copy());
     timeline = candidate;
   }
@@ -159,7 +174,7 @@ class StudioDraft {
   const StudioDraft(this.file, this.baseRevision, this.timeline, this.revision);
   final File file;
   final String baseRevision;
-  final BootcampTimelineProject timeline;
+  final FrameWeaveTimelineProject timeline;
   final String revision;
 }
 
@@ -173,12 +188,15 @@ class StudioRepository {
   final WorkspaceStore store;
   final MediaProbe probe;
   late final transcripts = CourseTranscriptIndex(rootPath);
+  Set<String> _narrationStems = const {};
   final String _session =
       '$pid-${DateTime.now().microsecondsSinceEpoch}-${math.Random.secure().nextInt(1 << 31)}';
 
   static String resolveRoot() {
-    final env = Platform.environment['BOOTCAMP_VIDEO_ROOT']?.trim();
-    if (env != null && env.isNotEmpty) return env;
+    for (final key in ['FRAMEWEAVE_ROOT', 'BOOTCAMP_VIDEO_ROOT']) {
+      final env = Platform.environment[key]?.trim();
+      if (env != null && env.isNotEmpty) return env;
+    }
     final folders = [
       Directory.current,
       File(Platform.resolvedExecutable).parent,
@@ -207,7 +225,7 @@ class StudioRepository {
     }
     final manifest = _asMap(jsonDecode(await manifestFile.readAsString()));
     final lessons = <StudioLesson>[];
-    final images = await _discoverImages();
+    final library = await _discoverAssets();
     final stems = <String>{};
     for (final value in _asList(manifest['lessons'])) {
       final map = _asMap(value);
@@ -229,14 +247,15 @@ class StudioRepository {
           await bundled.exists()) {
         videoPath = bundled.path;
       }
+      final audio = _audioReference(map);
       final lesson = StudioLesson(
         number: number,
         slug: slug,
         title: title,
         manifestDuration: _positive(map['durationSeconds']),
         videoPath: videoPath,
-        audioPath: resolveAsset(map['audioPath'], p.join('audio', '$slug.mp3')),
-        timeline: BootcampTimelineProject.empty(),
+        audioPath: audio.isEmpty ? '' : resolveAsset(audio, audio),
+        timeline: FrameWeaveTimelineProject.empty(),
         assets: const [],
         metadataPath: p.join(
           rootPath,
@@ -248,7 +267,7 @@ class StudioRepository {
       );
       try {
         final document = await store.read(File(lesson.metadataPath));
-        await _populate(lesson, document, images);
+        await _populate(lesson, document, library.audio);
       } on FormatException catch (error) {
         lesson.readError = '元数据损坏或版本不兼容：${error.message}';
         lesson.durationKnown = false;
@@ -258,77 +277,188 @@ class StudioRepository {
       }
       lessons.add(lesson);
     }
+    // Bind all course narrations before advertising the remaining sounds as
+    // reusable assets. A custom narration can also live in an assets folder.
+    _narrationStems = {
+      for (final lesson in lessons) ...[
+        p.join(rootPath, 'audio', lesson.stem).toLowerCase(),
+        p.join(rootPath, 'audio', lesson.slug).toLowerCase(),
+        for (final path in _declaredNarrations(lesson, lesson.metadataExtras))
+          _fileStem(path),
+      ],
+    };
+    final shared = library.assets.where(_isShared).toList();
+    for (final lesson in lessons) {
+      if (!lesson.readOnly) await _addLibraryAssets(lesson, shared);
+    }
     return lessons..sort((a, b) => a.number.compareTo(b.number));
   }
 
   Future<void> _populate(
     StudioLesson lesson,
     StoredMetadata document,
-    List<StudioAsset> images, {
+    Map<String, String> audioFiles, {
     bool refresh = false,
   }) async {
     final fields = document.fields ?? <String, dynamic>{};
-    final (:video, :hasVideo, :hasAudio, :timeline, :durationKnown) =
-        await _loadTimeline(lesson, fields);
+    final (:video, :audio, :original, :timeline, :durationKnown) =
+        await _loadTimeline(lesson, fields, audioFiles);
     lesson
-      ..videoPath = video
+      ..videoPath = video.path
+      ..audioPath = audio.path
       ..metadataExtras = fields
       ..timeline = timeline
       ..durationKnown = durationKnown
       ..baseRevision = document.revision
-      ..assets = [
-        StudioAsset(
-          id: 'video-${lesson.slug}',
-          label: '窗口录制',
-          path: video,
-          kind: BootcampTimelineAssetKind.video,
-          exists: hasVideo,
-        ),
-        StudioAsset(
-          id: 'audio-${lesson.slug}',
-          label: '旁白音频',
-          path: lesson.audioPath,
-          kind: BootcampTimelineAssetKind.audio,
-          exists: hasAudio,
-        ),
-        ...images,
-        StudioAsset(
-          id: 'text-${lesson.slug}',
-          label:
-              '文字卡片 · ${lesson.title.substring(0, math.min(18, lesson.title.length))}',
-          path: '',
-          kind: BootcampTimelineAssetKind.text,
-          exists: false,
-        ),
-      ];
+      ..assets = [video, audio, ?original];
     lesson.subtitles = await transcripts.cuesFor(lesson, refresh: refresh);
     lesson._savedHash = jsonHash(timeline.toJson());
+  }
+
+  Iterable<String> _declaredNarrations(
+    StudioLesson lesson,
+    Map<String, dynamic> fields,
+  ) sync* {
+    for (final source in [
+      fields['latestPreview'],
+      fields['alignmentReview'],
+      fields,
+    ]) {
+      final ref = _audioReference(_asMap(source));
+      if (ref.isNotEmpty) {
+        yield p.normalize(resolveAsset(ref, p.join('video-studio', ref)));
+      }
+    }
+    if (lesson.originalAudioPath.isNotEmpty) yield lesson.originalAudioPath;
+  }
+
+  Iterable<String> _narrationPaths(
+    StudioLesson lesson,
+    Map<String, dynamic> fields,
+    Map<String, String> audioFiles,
+  ) sync* {
+    yield* _declaredNarrations(lesson, fields);
+    for (final name in [lesson.stem, lesson.slug]) {
+      for (final extension in _audioExtensions) {
+        final path = audioFiles['${name.toLowerCase()}$extension'];
+        if (path != null) yield path;
+      }
+    }
+  }
+
+  Future<
+    ({
+      StudioAsset video,
+      StudioAsset audio,
+      StudioAsset? original,
+      MediaInfo? videoInfo,
+      double? audioLength,
+    })
+  >
+  _lessonSources(
+    StudioLesson lesson,
+    Map<String, dynamic> fields,
+    Map<String, String> audioFiles,
+    Future<MediaInfo?> Function(String) inspect,
+  ) async {
+    final preview = _asMap(fields['latestPreview']);
+    final alignment = _asMap(fields['alignmentReview']);
+    var videoPath = lesson.originalVideoPath;
+    for (final ref in [
+      _asString(preview['videoPath'] ?? preview['video_path']),
+      _asString(alignment['previewPath'] ?? alignment['preview_path']),
+    ]) {
+      if (ref.isEmpty) continue;
+      final path = p.normalize(resolveAsset(ref, p.join('video-studio', ref)));
+      if (await File(path).exists()) {
+        videoPath = path;
+        break;
+      }
+    }
+    final video = StudioAsset(
+      id: 'video-${lesson.slug}',
+      label: '窗口录制',
+      path: videoPath,
+      kind: FrameWeaveTimelineAssetKind.video,
+      exists: await File(videoPath).exists(),
+    );
+    final info = video.exists ? await inspect(videoPath) : null;
+    final original = info?.hasAudio == true
+        ? StudioAsset(
+            id: 'audio-original-${lesson.slug}',
+            label: '视频原声',
+            path: videoPath,
+            kind: FrameWeaveTimelineAssetKind.audio,
+            exists: true,
+          )
+        : null;
+    String? narration;
+    MediaInfo? audioInfo;
+    final seen = {p.canonicalize(videoPath)};
+    for (final path in _narrationPaths(lesson, fields, audioFiles)) {
+      if (!seen.add(p.canonicalize(path)) || !await File(path).exists()) {
+        continue;
+      }
+      final source = await inspect(path);
+      if (source?.hasAudio == true) {
+        narration = path;
+        audioInfo = source;
+        break;
+      }
+      // Without FFprobe a known project length may still be used. Never
+      // replace a confirmed soundtrack with an unreadable file, though.
+      if (source == null &&
+          info == null &&
+          _audioExtensions.contains(p.extension(path).toLowerCase())) {
+        narration ??= path;
+      }
+    }
+    final missingPath = lesson.originalAudioPath.isEmpty
+        ? p.join(rootPath, 'audio', '${lesson.slug}.mp3')
+        : lesson.originalAudioPath;
+    final audio = narration == null && original != null
+        ? original
+        : StudioAsset(
+            id: 'audio-${lesson.slug}',
+            label: '旁白音频',
+            path: narration ?? missingPath,
+            kind: FrameWeaveTimelineAssetKind.audio,
+            exists: narration != null,
+          );
+    return (
+      video: video,
+      audio: audio,
+      original: narration == null ? null : original,
+      videoInfo: info,
+      audioLength: audio.exists
+          ? _audioLength(narration == null ? info : audioInfo)
+          : null,
+    );
   }
 
   /// Load historical versions and the current document by the same rules.
   /// A saved timeline wins over media defaults, including an explicit empty track.
   Future<
     ({
-      String video,
-      bool hasVideo,
-      bool hasAudio,
-      BootcampTimelineProject timeline,
+      StudioAsset video,
+      StudioAsset audio,
+      StudioAsset? original,
+      FrameWeaveTimelineProject timeline,
       bool durationKnown,
     })
   >
-  _loadTimeline(StudioLesson lesson, Map<String, dynamic> fields) async {
-    final preview = _asMap(fields['latestPreview']);
-    final ref = _asString(preview['videoPath'] ?? preview['video_path']);
-    var video = lesson.originalVideoPath;
-    if (ref.isNotEmpty) {
-      final path = resolveAsset(ref, p.join('video-studio', ref));
-      if (await File(path).exists()) video = path;
-    }
-    final hasVideo = await File(video).exists();
-    final hasAudio = await File(lesson.audioPath).exists();
-    final path = hasVideo ? video : lesson.audioPath;
-    final info = hasVideo || hasAudio ? await probe.inspect(path) : null;
-    final sourceLength = _positive(info?.durationSeconds);
+  _loadTimeline(
+    StudioLesson lesson,
+    Map<String, dynamic> fields,
+    Map<String, String> audioFiles,
+  ) async {
+    // A recording can be referenced by both default clips and any number of cuts.
+    final probes = <String, Future<MediaInfo?>>{};
+    Future<MediaInfo?> inspect(String path) =>
+        probes.putIfAbsent(p.canonicalize(path), () => probe.inspect(path));
+    final (:video, :audio, :original, :videoInfo, :audioLength) =
+        await _lessonSources(lesson, fields, audioFiles, inspect);
+    final videoLength = _positive(videoInfo?.durationSeconds);
     final data = _asMap(fields['timeline']);
     final savedDuration = data['durationSeconds'];
     if (savedDuration != null &&
@@ -339,65 +469,65 @@ class StudioRepository {
         _positive(savedDuration) ??
         _metadataDuration(fields) ??
         lesson.manifestDuration ??
-        sourceLength;
+        videoLength ??
+        audioLength;
     if (duration == null) {
       // Keep the empty editor's working space out of the collection duration.
       data.remove('durationSeconds');
     } else {
       data['durationSeconds'] = duration;
     }
-    if (info != null && info.width > 0 && info.height > 0) {
-      data['canvasWidth'] ??= info.width;
-      data['canvasHeight'] ??= info.height;
-      if (_positive(info.fps) != null) data['fps'] ??= info.fps;
+    if (videoInfo != null && videoInfo.width > 0 && videoInfo.height > 0) {
+      data['canvasWidth'] ??= videoInfo.width;
+      data['canvasHeight'] ??= videoInfo.height;
+      if (_positive(videoInfo.fps) != null) data['fps'] ??= videoInfo.fps;
     }
-    for (final key in ['annotations', 'aiRequests']) {
+    for (final key in ['clips', 'annotations', 'aiRequests']) {
       if (!data.containsKey(key) && fields[key] is List) {
         data[key] = fields[key];
       }
     }
-    final timeline = BootcampTimelineProject.fromJson(data);
-    if (!data.containsKey('clips') &&
-        duration != null &&
-        (hasVideo || hasAudio)) {
-      final kind = hasVideo
-          ? BootcampTimelineAssetKind.video
-          : BootcampTimelineAssetKind.audio;
-      final length = sourceLength == null
-          ? duration
-          : math.min(duration, sourceLength);
-      timeline.clips.add(
-        BootcampTimelineClip(
-          id: 'clip-default-${kind.name}',
-          assetId: '${kind.name}-default',
-          label: hasVideo ? '窗口录制' : '旁白音频',
-          path: path,
-          kind: kind,
-          startSeconds: 0,
-          durationSeconds: length,
-          sourceDurationSeconds: sourceLength,
-          sourceOutSeconds: sourceLength == null ? null : length,
-        ),
-      );
+    final timeline = FrameWeaveTimelineProject.fromJson(data);
+    if (!data.containsKey('clips') && duration != null) {
+      void seed(StudioAsset asset, double? sourceLength, {bool muted = false}) {
+        final length = math.min(duration, sourceLength ?? duration);
+        timeline.clips.add(
+          FrameWeaveTimelineClip(
+            id: 'clip-default-${asset.kind.name}',
+            assetId: asset.id,
+            label: asset.label,
+            path: asset.path,
+            kind: asset.kind,
+            startSeconds: 0,
+            durationSeconds: length,
+            sourceDurationSeconds: sourceLength,
+            sourceOutSeconds: sourceLength == null ? null : length,
+            muted: muted,
+          ),
+        );
+      }
+
+      if (video.exists) seed(video, videoLength, muted: audio.exists);
+      if (audio.exists) seed(audio, audioLength);
     } else {
       for (final clip in timeline.clips) {
         if (clip.path.isEmpty) continue;
         clip.path = resolveAsset(clip.path, clip.path);
-        if (clip.kind == BootcampTimelineAssetKind.video ||
-            clip.kind == BootcampTimelineAssetKind.audio) {
-          final source = p.equals(clip.path, path)
-              ? info
-              : await probe.inspect(clip.path);
-          clip.sourceDurationSeconds =
-              _positive(source?.durationSeconds) ?? clip.sourceDurationSeconds;
+        if (clip.kind == FrameWeaveTimelineAssetKind.video ||
+            clip.kind == FrameWeaveTimelineAssetKind.audio) {
+          final source = await inspect(clip.path);
+          final length = clip.kind == FrameWeaveTimelineAssetKind.audio
+              ? _audioLength(source)
+              : _positive(source?.durationSeconds);
+          clip.sourceDurationSeconds = length ?? clip.sourceDurationSeconds;
         }
       }
     }
     timeline.normalize();
     return (
       video: video,
-      hasVideo: hasVideo,
-      hasAudio: hasAudio,
+      audio: audio,
+      original: original,
       timeline: timeline,
       durationKnown: duration != null,
     );
@@ -416,7 +546,7 @@ class StudioRepository {
     final now = DateTime.now().toUtc();
     final payload = <String, dynamic>{
       ...lesson.metadataExtras,
-      'schemaVersion': BootcampTimelineProject.currentSchemaVersion,
+      'schemaVersion': FrameWeaveTimelineProject.currentSchemaVersion,
       'lessonNumber': lesson.number,
       'slug': lesson.slug,
       'updatedAt': now.toIso8601String(),
@@ -455,16 +585,19 @@ class StudioRepository {
       title: lesson.title,
       manifestDuration: lesson.manifestDuration,
       videoPath: lesson.originalVideoPath,
-      audioPath: lesson.audioPath,
+      audioPath: lesson.originalAudioPath,
       metadataPath: lesson.metadataPath,
       metadataExtras: {},
       assets: const [],
-      timeline: BootcampTimelineProject.empty(),
+      timeline: FrameWeaveTimelineProject.empty(),
     );
-    await _populate(fresh, document, await _discoverImages(), refresh: true);
+    final library = await _discoverAssets();
+    await _populate(fresh, document, library.audio, refresh: true);
+    await _addLibraryAssets(fresh, library.assets.where(_isShared));
     lesson
       ..metadataExtras = fresh.metadataExtras
       ..videoPath = fresh.videoPath
+      ..audioPath = fresh.audioPath
       ..assets = fresh.assets
       ..subtitles = fresh.subtitles
       ..timeline = fresh.timeline
@@ -480,14 +613,15 @@ class StudioRepository {
   Future<List<File>> versions(StudioLesson lesson) =>
       store.versions(File(lesson.metadataPath));
 
-  Future<BootcampTimelineProject> versionTimeline(
+  Future<FrameWeaveTimelineProject> versionTimeline(
     StudioLesson lesson,
     File file,
   ) async {
     final document = await store.read(file);
     final fields = document.fields;
     if (fields == null) throw StateError('指定版本不存在');
-    return (await _loadTimeline(lesson, fields)).timeline;
+    final files = await _discoverAssets();
+    return (await _loadTimeline(lesson, fields, files.audio)).timeline;
   }
 
   Directory _draftDirectory(StudioLesson lesson) =>
@@ -533,7 +667,7 @@ class StudioRepository {
           StudioDraft(
             file,
             base,
-            BootcampTimelineProject.fromJson(fields['timeline'])..normalize(),
+            FrameWeaveTimelineProject.fromJson(fields['timeline'])..normalize(),
             document.revision,
           ),
         );
@@ -596,7 +730,7 @@ class StudioRepository {
     if (index >= 0) normalized = normalized.substring(index + marker.length);
     if (p.isAbsolute(normalized)) return normalized;
     final candidate = p.join(rootPath, normalized);
-    if (File(candidate).existsSync()) return candidate;
+    if (value == fallback || File(candidate).existsSync()) return candidate;
     return p.join(
       rootPath,
       fallback
@@ -605,41 +739,165 @@ class StudioRepository {
     );
   }
 
-  Future<List<StudioAsset>> _discoverImages() async {
-    final images = <StudioAsset>[];
-    final seen = <String>{};
-    for (final dir in [
-      Directory(p.join(rootPath, 'video-studio', 'assets')),
-      Directory(p.join(rootPath, 'assets')),
-      Directory(rootPath),
+  String _fileId(FrameWeaveTimelineAssetKind kind, String path) {
+    final key = p
+        .relative(p.canonicalize(path), from: rootPath)
+        .replaceAll('\\', '/');
+    return 'file-${kind.name}-${jsonHash(key).substring(0, 20)}';
+  }
+
+  bool _isShared(StudioAsset asset) {
+    if (asset.kind != FrameWeaveTimelineAssetKind.audio) return true;
+    final stem = _fileStem(asset.path);
+    if (_narrationStems.contains(stem)) return false;
+    if (!p.equals(p.dirname(asset.path), p.join(rootPath, 'audio'))) {
+      return true;
+    }
+    // A partial manifest can sit next to a full set of numbered narration
+    // files. Don't offer unlisted lessons or alternate takes as music.
+    if (_numberedNarration.hasMatch(p.basename(asset.path))) return false;
+    return !_narrationStems.any((name) => stem.startsWith('$name-'));
+  }
+
+  Future<void> _addLibraryAssets(
+    StudioLesson lesson,
+    Iterable<StudioAsset> shared,
+  ) async {
+    final assets = lesson.assets;
+    // A video and its audio stream may deliberately share a file.
+    final seen = {
+      for (final asset in assets) (asset.kind, p.canonicalize(asset.path)),
+    };
+    for (final asset in shared) {
+      if (seen.add((asset.kind, p.canonicalize(asset.path)))) assets.add(asset);
+    }
+    final textId = 'text-${lesson.slug}';
+    final ids = {textId, for (final asset in assets) asset.id};
+    for (final clip in lesson.timeline.clips) {
+      if (clip.path.isEmpty ||
+          (!clip.trackKind.hasSound &&
+              clip.kind != FrameWeaveTimelineAssetKind.image) ||
+          !seen.add((clip.kind, p.canonicalize(clip.path)))) {
+        continue;
+      }
+      // Preserve file-picker imports on reopen, even outside the shared folders.
+      var id = clip.assetId;
+      if (id.isEmpty || ids.contains(id)) id = _fileId(clip.kind, clip.path);
+      while (!ids.add(id)) {
+        id = '$id-2';
+      }
+      assets.add(
+        StudioAsset(
+          id: id,
+          label: clip.label,
+          path: clip.path,
+          kind: clip.kind,
+          exists: await File(clip.path).exists(),
+        ),
+      );
+    }
+    assets.add(
+      StudioAsset(
+        id: textId,
+        label:
+            '文字卡片 · ${lesson.title.substring(0, math.min(18, lesson.title.length))}',
+        path: '',
+        kind: FrameWeaveTimelineAssetKind.text,
+        exists: false,
+      ),
+    );
+  }
+
+  Future<({List<StudioAsset> assets, Map<String, String> audio})>
+  _discoverAssets() async {
+    final assets = <StudioAsset>[];
+    final audio = <String, String>{};
+    final audioDir = p.join(rootPath, 'audio');
+    var imageId = 2;
+    for (final folder in [
+      p.join(rootPath, 'video-studio', 'assets'),
+      p.join(rootPath, 'assets'),
+      rootPath,
+      audioDir,
     ]) {
-      if (!await dir.exists()) continue;
-      await for (final file in dir.list(followLinks: false)) {
-        if (file is! File ||
-            ![
-              '.png',
-              '.jpg',
-              '.jpeg',
-              '.webp',
-              '.gif',
-            ].contains(p.extension(file.path).toLowerCase())) {
+      final paths = <String>[];
+      try {
+        await for (final file in Directory(folder).list(followLinks: false)) {
+          if (file is File) paths.add(file.path);
+        }
+      } on FileSystemException {
+        // Optional folders can be missing or only partly readable.
+      }
+      for (final path in paths..sort()) {
+        final extension = p.extension(path).toLowerCase();
+        final FrameWeaveTimelineAssetKind kind;
+        if (folder != audioDir && _imageExtensions.contains(extension)) {
+          kind = FrameWeaveTimelineAssetKind.image;
+        } else if (folder != rootPath && _audioExtensions.contains(extension)) {
+          kind = FrameWeaveTimelineAssetKind.audio;
+          if (folder == audioDir) audio[p.basename(path).toLowerCase()] = path;
+        } else if (folder != rootPath &&
+            folder != audioDir &&
+            _videoExtensions.contains(extension)) {
+          kind = FrameWeaveTimelineAssetKind.video;
+        } else {
           continue;
         }
-        if (!seen.add(file.path.toLowerCase())) continue;
-        images.add(
+        assets.add(
           StudioAsset(
-            id: 'image-${images.length + 2}',
-            label: p.basenameWithoutExtension(file.path),
-            path: file.path,
-            kind: BootcampTimelineAssetKind.image,
+            id: kind == FrameWeaveTimelineAssetKind.image
+                ? 'image-${imageId++}'
+                : _fileId(kind, path),
+            label: p.basenameWithoutExtension(path),
+            path: path,
+            kind: kind,
             exists: true,
           ),
         );
       }
     }
-    return images;
+    return (assets: assets, audio: audio);
   }
 }
+
+final _numberedNarration = RegExp(r'^\d{2,}-');
+const _imageExtensions = {'.png', '.jpg', '.jpeg', '.webp', '.gif'};
+const _audioExtensions = {
+  '.mp3',
+  '.wav',
+  '.m4a',
+  '.aac',
+  '.flac',
+  '.ogg',
+  '.opus',
+  '.wma',
+  '.aif',
+  '.aiff',
+};
+const _videoExtensions = {
+  '.mp4',
+  '.mov',
+  '.m4v',
+  '.mkv',
+  '.webm',
+  '.avi',
+  '.wmv',
+  '.flv',
+  '.mpeg',
+  '.mpg',
+};
+
+String _fileStem(String path) =>
+    p.withoutExtension(p.normalize(path)).toLowerCase();
+
+String _audioReference(Map<String, dynamic> source) => _asString(
+  source['audioPath'] ??
+      source['audio_path'] ??
+      _asMap(source['assetPaths'])['audio'],
+);
+
+double? _audioLength(MediaInfo? info) =>
+    _positive(info?.audioDurationSeconds) ?? _positive(info?.durationSeconds);
 
 double? _positive(Object? raw) {
   final value = _asDouble(raw);

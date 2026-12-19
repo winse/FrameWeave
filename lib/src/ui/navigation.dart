@@ -54,12 +54,14 @@ class _PerspectiveBar extends StatelessWidget {
     required this.view,
     required this.notice,
     required this.onViewChanged,
+    this.actions,
   });
 
   final StudioLesson lesson;
   final StudioView view;
   final String? notice;
   final ValueChanged<StudioView> onViewChanged;
+  final Widget? actions;
 
   @override
   Widget build(BuildContext context) => Container(
@@ -107,6 +109,7 @@ class _PerspectiveBar extends StatelessWidget {
             ),
           ),
         ),
+        if (actions != null) ...[const SizedBox(width: 12), actions!],
       ],
     ),
   );
@@ -139,7 +142,7 @@ class _ViewButton extends StatelessWidget {
   );
 }
 
-class _LessonRail extends StatelessWidget {
+class _LessonRail extends StatefulWidget {
   const _LessonRail({
     required this.lessons,
     required this.selected,
@@ -152,15 +155,98 @@ class _LessonRail extends StatelessWidget {
   final int selected;
   final String? selectedSceneId;
   final ValueChanged<int> onSelected;
-  final ValueChanged<String> onSceneSelected;
+  final void Function(int index, String id) onSceneSelected;
 
   @override
-  Widget build(BuildContext context) => Container(
-    width: 280,
-    decoration: const BoxDecoration(
-      color: Color(0xff141a23),
-      border: Border(right: BorderSide(color: Color(0xff283242))),
+  State<_LessonRail> createState() => _LessonRailState();
+}
+
+typedef _LessonMatch = ({int index, List<StudioScene> scenes});
+
+class _LessonRailState extends State<_LessonRail> {
+  final _search = TextEditingController();
+  final _focus = FocusNode();
+
+  @override
+  void dispose() {
+    _search.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  void _clear() {
+    setState(_search.clear);
+    _focus.requestFocus();
+  }
+
+  List<_LessonMatch> _filter(String query) {
+    final results = <_LessonMatch>[];
+    for (final (index, lesson) in widget.lessons.indexed) {
+      final scenes = lesson.courseStructure.scenes
+          .where((scene) => scene.title.toLowerCase().contains(query))
+          .toList();
+      if (scenes.isNotEmpty ||
+          lesson.number.toString().padLeft(2, '0').contains(query) ||
+          lesson.title.toLowerCase().contains(query)) {
+        results.add((index: index, scenes: scenes));
+      }
+    }
+    return results;
+  }
+
+  Widget _searchField(_LessonMatch? first) => Padding(
+    padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+    child: CallbackShortcuts(
+      bindings: {
+        if (_search.text.isNotEmpty)
+          const SingleActivator(LogicalKeyboardKey.escape): _clear,
+      },
+      child: TextField(
+        key: const ValueKey('lesson-search'),
+        controller: _search,
+        focusNode: _focus,
+        textInputAction: TextInputAction.search,
+        onChanged: (_) => setState(() {}),
+        onSubmitted: (_) {
+          if (first == null) return;
+          if (first.scenes.isEmpty) {
+            widget.onSelected(first.index);
+          } else {
+            widget.onSceneSelected(first.index, first.scenes.first.id);
+          }
+        },
+        style: const TextStyle(fontSize: 12),
+        decoration: InputDecoration(
+          isDense: true,
+          hintText: '搜索课程或场景',
+          contentPadding: const EdgeInsets.symmetric(vertical: 8),
+          prefixIcon: const Icon(Icons.search, size: 16),
+          prefixIconConstraints: const BoxConstraints.tightFor(width: 28),
+          suffixIconConstraints: const BoxConstraints.tightFor(
+            width: 28,
+            height: 28,
+          ),
+          suffixIcon: _search.text.isEmpty
+              ? null
+              : IconButton(
+                  tooltip: '清除课程搜索',
+                  padding: EdgeInsets.zero,
+                  icon: const Icon(Icons.close, size: 15),
+                  onPressed: _clear,
+                ),
+        ),
+      ),
     ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final query = _search.text.trim().toLowerCase();
+    return _rail(query.isEmpty ? null : _filter(query));
+  }
+
+  Widget _rail(List<_LessonMatch>? results) => Container(
+    color: const Color(0xff141a23),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -174,18 +260,31 @@ class _LessonRail extends StatelessWidget {
             ),
           ),
         ),
+        _searchField(results?.firstOrNull),
+        if (results != null && results.isEmpty)
+          const Padding(
+            padding: EdgeInsets.all(12),
+            child: Text(
+              '未找到课程或场景',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 12, color: Colors.white54),
+            ),
+          ),
         Expanded(
           child: ListView.builder(
-            itemCount: lessons.length,
-            itemBuilder: (context, index) {
-              final lesson = lessons[index];
-              final isSelected = index == selected;
+            key: ValueKey('lesson-results-${_search.text}'),
+            itemCount: results?.length ?? widget.lessons.length,
+            itemBuilder: (context, position) {
+              final result = results?[position];
+              final index = result?.index ?? position;
+              final lesson = widget.lessons[index];
+              final isSelected = index == widget.selected;
               final structure = isSelected ? lesson.courseStructure : null;
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   InkWell(
-                    onTap: () => onSelected(index),
+                    onTap: () => widget.onSelected(index),
                     child: Container(
                       padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
                       color: isSelected
@@ -253,7 +352,18 @@ class _LessonRail extends StatelessWidget {
                       ),
                     ),
                   ),
-                  if (structure != null && structure.scenes.isNotEmpty)
+                  if (result != null && result.scenes.isNotEmpty)
+                    for (final scene in result.scenes)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 17, right: 8),
+                        child: _SceneNavTile(
+                          scene: scene,
+                          selected:
+                              isSelected && scene.id == widget.selectedSceneId,
+                          onTap: () => widget.onSceneSelected(index, scene.id),
+                        ),
+                      )
+                  else if (structure != null && structure.scenes.isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(17, 5, 8, 10),
                       child: Column(
@@ -276,16 +386,18 @@ class _LessonRail extends StatelessWidget {
                                     (scene) => part.sceneIds.contains(scene.id),
                                   )
                                   .toList(),
-                              selectedSceneId: selectedSceneId,
-                              onSceneSelected: onSceneSelected,
+                              selectedSceneId: widget.selectedSceneId,
+                              onSceneSelected: (id) =>
+                                  widget.onSceneSelected(index, id),
                             ),
                           ),
                           if (structure.parts.isEmpty)
                             ...structure.scenes.map(
                               (scene) => _SceneNavTile(
                                 scene: scene,
-                                selected: scene.id == selectedSceneId,
-                                onTap: () => onSceneSelected(scene.id),
+                                selected: scene.id == widget.selectedSceneId,
+                                onTap: () =>
+                                    widget.onSceneSelected(index, scene.id),
                               ),
                             ),
                         ],

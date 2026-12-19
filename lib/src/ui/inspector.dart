@@ -1,111 +1,213 @@
 part of 'timeline_editor.dart';
 
 extension _EditorInspector on _TimelineEditorState {
-  Widget _inspectorPanel() => Container(
-    padding: const EdgeInsets.fromLTRB(14, 15, 14, 12),
-    decoration: const BoxDecoration(
-      color: Color(0xff151c27),
-      border: Border(left: BorderSide(color: Color(0xff283242))),
-    ),
-    child: ListView(
+  Widget _section(String id, Widget title, List<Widget> body, {Key? key}) {
+    final open = !_collapsed.contains(id);
+    return Column(
+      key: key ?? ValueKey(id),
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text(
-          '素材库',
-          style: TextStyle(fontWeight: FontWeight.w700, color: Colors.white70),
-        ),
-        const SizedBox(height: 8),
-        ...widget.lesson.timelineAssets.map(
-          (asset) => Padding(
-            padding: const EdgeInsets.only(bottom: 6),
-            child: OutlinedButton.icon(
-              key: ValueKey('asset-button-${asset.id}'),
-              onPressed:
-                  (!asset.exists &&
-                      asset.kind != BootcampTimelineAssetKind.text)
-                  ? null
-                  : () => _addAsset(asset),
-              icon: Icon(assetIcon(asset.kind), size: 15),
-              label: Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  asset.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
+        Semantics(
+          expanded: open,
+          button: true,
+          child: InkWell(
+            key: ValueKey('section-$id'),
+            onTap: () => _redraw(() {
+              if (open) {
+                _collapsed.add(id);
+              } else {
+                _collapsed.remove(id);
+              }
+            }),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 5),
+              child: Row(
+                children: [
+                  Expanded(child: title),
+                  Icon(
+                    open ? Icons.expand_more : Icons.chevron_right,
+                    size: 17,
+                    color: Colors.white54,
+                  ),
+                ],
               ),
             ),
           ),
         ),
-        const Divider(height: 22),
-        if (widget.selectedScene != null) ...[
-          _sceneInspector(widget.selectedScene!),
-          const Divider(height: 22),
-        ],
-        if (project.annotations.isNotEmpty) ...[
-          const Text(
-            '标注列表',
-            style: TextStyle(
-              fontWeight: FontWeight.w700,
-              color: Colors.white70,
-            ),
-          ),
-          const SizedBox(height: 5),
-          ...project.annotations.map(
-            (annotation) => Material(
-              color: Colors.transparent,
-              child: ListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                selected: annotation == _selectedAnnotation,
-                selectedTileColor: const Color(0xff2a3346),
-                leading: Icon(
-                  Icons.crop_free,
-                  size: 17,
-                  color: annotation == _selectedAnnotation
-                      ? const Color(0xffffc76f)
-                      : Colors.white54,
-                ),
-                title: Text(
-                  annotation.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                subtitle: Text(
-                  '${formatTime(annotation.startSeconds)} – ${formatTime(annotation.endSeconds)}',
-                  style: const TextStyle(fontSize: 11, color: Colors.white54),
-                ),
-                onTap: () {
-                  _selectAnnotation(annotation);
-                  if (!_isAnnotationVisible(annotation)) {
-                    unawaited(_seek(annotation.startSeconds));
-                  }
-                },
-              ),
-            ),
-          ),
-          const Divider(height: 22),
-        ],
-        if (_selectedClip != null) _clipInspector(),
-        if (_selectedAnnotation != null) _annotationInspector(),
-        if (_selectedClip == null && _selectedAnnotation == null)
-          const Text(
-            '选择时间线中的 clip，或在预览中框选标注。',
-            style: TextStyle(color: Colors.white54, height: 1.4),
-          ),
+        if (open) ...body,
+        const Divider(height: 12),
       ],
-    ),
+    );
+  }
+
+  Widget _inspectorPanel() => ListenableBuilder(
+    listenable: _layout,
+    builder: (_, _) {
+      final tab = _layout.inspectorTab;
+      final showAssets = tab != InspectorTab.properties;
+      final showProperties = tab != InspectorTab.assets;
+      return Material(
+        color: const Color(0xff151c27),
+        child: Column(
+          children: [
+            Row(
+              children: [
+                for (final option in InspectorTab.values)
+                  Expanded(
+                    child: Semantics(
+                      selected: tab == option,
+                      button: true,
+                      child: InkWell(
+                        key: ValueKey('inspector-${option.name}'),
+                        onTap: () {
+                          _showInspectorTop();
+                          _layout.selectTab(option);
+                        },
+                        child: Container(
+                          height: 32,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            border: Border(
+                              bottom: BorderSide(
+                                width: 2,
+                                color: tab == option
+                                    ? const Color(0xffaebdff)
+                                    : Colors.white10,
+                              ),
+                            ),
+                          ),
+                          child: Text(
+                            switch (option) {
+                              InspectorTab.combined => '组合',
+                              InspectorTab.assets => '素材',
+                              InspectorTab.properties => '属性',
+                            },
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: tab == option
+                                  ? Colors.white
+                                  : Colors.white60,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            Expanded(
+              child: SingleChildScrollView(
+                controller: _inspectorScroll,
+                padding: const EdgeInsets.fromLTRB(14, 4, 14, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (showAssets) _libraryHeader(),
+                    if (showProperties) ...[
+                      if (_selectedTrack case final track?)
+                        _trackInspector(track),
+                      if (_selectedClip != null) _clipInspector(),
+                      if (_selectedAnnotation != null) _annotationInspector(),
+                    ],
+                    Visibility(
+                      key: ObjectKey(widget.lesson),
+                      visible: showAssets,
+                      maintainState: true,
+                      child: AssetBrowser(
+                        assets: widget.lesson.timelineAssets,
+                        onAdd: _addAsset,
+                      ),
+                    ),
+                    if (showAssets) const Divider(height: 16),
+                    if (showProperties && widget.selectedScene != null)
+                      _sceneInspector(widget.selectedScene!),
+                    if (showProperties && project.annotations.isNotEmpty)
+                      _section(
+                        'annotations',
+                        const Text(
+                          '标注列表',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            color: Colors.white70,
+                          ),
+                        ),
+                        [
+                          ...project.annotations.map(
+                            (annotation) => Material(
+                              color: Colors.transparent,
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                selected: annotation == _selectedAnnotation,
+                                selectedTileColor: const Color(0xff2a3346),
+                                leading: Icon(
+                                  Icons.crop_free,
+                                  size: 17,
+                                  color: annotation == _selectedAnnotation
+                                      ? const Color(0xffffc76f)
+                                      : Colors.white54,
+                                ),
+                                title: Text(
+                                  annotation.label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                subtitle: Text(
+                                  '${formatTime(annotation.startSeconds)} – ${formatTime(annotation.endSeconds)}',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    color: Colors.white54,
+                                  ),
+                                ),
+                                onTap: () {
+                                  _selectAnnotation(annotation);
+                                  if (!_isAnnotationVisible(annotation)) {
+                                    unawaited(_seek(annotation.startSeconds));
+                                  }
+                                },
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    if (!showAssets &&
+                        _selectedClip == null &&
+                        _selectedTrack == null &&
+                        _selectedAnnotation == null)
+                      const Text(
+                        '在时间线上选择图层或片段以查看属性。',
+                        style: TextStyle(color: Colors.white54),
+                      ),
+                    if (showAssets &&
+                        _selectedClip == null &&
+                        _selectedAnnotation == null)
+                      const Text(
+                        '点击添加到播放头，或拖到同类图层的指定位置。',
+                        style: TextStyle(color: Colors.white54, height: 1.4),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    },
   );
 
   Widget _clipInspector() {
     final clip = _selectedClip!;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          'Clip · ${clip.label}',
-          style: const TextStyle(fontWeight: FontWeight.w700),
-        ),
-        const SizedBox(height: 10),
+    return _section(
+      'clip',
+      Text(
+        'Clip · ${clip.label}',
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontWeight: FontWeight.w700),
+      ),
+      [
+        _clipControls(clip),
+        const SizedBox(height: 6),
         _Readout(
           label: '时间',
           value:
@@ -141,12 +243,11 @@ extension _EditorInspector on _TimelineEditorState {
     );
   }
 
-  Widget _annotationInspector() => Column(
-    key: const ValueKey('annotation-inspector'),
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      const Text('标注编辑', style: TextStyle(fontWeight: FontWeight.w700)),
-      const SizedBox(height: 9),
+  Widget _annotationInspector() => _section(
+    'annotation',
+    const Text('标注编辑', style: TextStyle(fontWeight: FontWeight.w700)),
+    [
+      const SizedBox(height: 4),
       TextField(
         key: const ValueKey('annotation-label-field'),
         controller: _labelController,
@@ -246,6 +347,7 @@ extension _EditorInspector on _TimelineEditorState {
       ),
       if (_annotationError != null)
         Padding(
+          key: _annotationErrorAnchor,
           padding: const EdgeInsets.only(top: 8),
           child: Semantics(
             liveRegion: true,
@@ -288,30 +390,30 @@ extension _EditorInspector on _TimelineEditorState {
         ),
       ),
     ],
+    key: const ValueKey('annotation-inspector'),
   );
 
-  Widget _sceneInspector(StudioScene scene) => Column(
-    key: ValueKey('scene-inspector-${scene.id}'),
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Row(
-        children: [
-          const Icon(
-            Icons.account_tree_outlined,
-            size: 17,
-            color: Color(0xffffc76f),
+  Widget _sceneInspector(StudioScene scene) => _section(
+    'scene',
+    Row(
+      children: [
+        const Icon(
+          Icons.account_tree_outlined,
+          size: 17,
+          color: Color(0xffffc76f),
+        ),
+        const SizedBox(width: 7),
+        Expanded(
+          child: Text(
+            '场景 ${scene.number.toString().padLeft(2, '0')} · ${scene.title}',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontWeight: FontWeight.w700),
           ),
-          const SizedBox(width: 7),
-          Expanded(
-            child: Text(
-              '场景 ${scene.number.toString().padLeft(2, '0')} · ${scene.title}',
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.w700),
-            ),
-          ),
-        ],
-      ),
+        ),
+      ],
+    ),
+    [
       const SizedBox(height: 7),
       _Readout(
         label: '范围',
@@ -380,6 +482,7 @@ extension _EditorInspector on _TimelineEditorState {
         ],
       ),
     ],
+    key: ValueKey('scene-inspector-${scene.id}'),
   );
 }
 

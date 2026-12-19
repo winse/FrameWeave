@@ -5,20 +5,30 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:path/path.dart' as p;
 
 import '../course_structure.dart';
 import '../edit_commands.dart';
 import '../media_probe.dart';
 import '../playback_controller.dart';
 import '../repository.dart';
+import '../studio_identity.dart';
 import '../timeline_models.dart';
+import 'asset_browser.dart';
+import 'command_palette.dart';
 import 'common.dart';
+import 'studio_notice.dart';
+import 'resizable_split_view.dart';
+import 'studio_layout.dart';
 import 'subtitle_browser.dart';
 import 'timeline_tracks.dart';
 
+part 'editor_commands.dart';
 part 'preview.dart';
 part 'inspector.dart';
 part 'annotation_editor.dart';
+part 'media_editor.dart';
+part 'layer_inspector.dart';
 
 enum _AnnotationDragMode { move, resize }
 
@@ -27,6 +37,10 @@ class TimelineEditor extends StatefulWidget {
     required this.lesson,
     required this.onChanged,
     this.enablePreview = true,
+    this.mediaProbe,
+    this.layout,
+    this.previewFullscreen = false,
+    this.onTogglePreviewFullscreen,
     this.playhead = 0,
     this.selectedScene,
     this.onPlayheadChanged,
@@ -47,6 +61,10 @@ class TimelineEditor extends StatefulWidget {
   final StudioLesson lesson;
   final VoidCallback onChanged;
   final bool enablePreview;
+  final MediaProbe? mediaProbe;
+  final StudioLayout? layout;
+  final bool previewFullscreen;
+  final VoidCallback? onTogglePreviewFullscreen;
   final double playhead;
   final StudioScene? selectedScene;
   final ValueChanged<double>? onPlayheadChanged;
@@ -67,13 +85,20 @@ class TimelineEditor extends StatefulWidget {
   State<TimelineEditor> createState() => _TimelineEditorState();
 }
 
-class _TimelineEditorState extends State<TimelineEditor> {
-  BootcampAnnotationRegion? _selectedAnnotation;
+class _TimelineEditorState extends TimelineCommandState {
+  final _trackKey = GlobalKey<TimelineTracksState>();
+  final _collapsed = <String>{};
+  StudioLayout get _layout => widget.layout ?? _standaloneLayout;
+  @override
+  List<StudioCommand> get commands =>
+      _activePointers.isEmpty ? _commands() : const [];
+  FrameWeaveAnnotationRegion? _selectedAnnotation;
   String? _annotationError;
+  final _annotationErrorAnchor = GlobalKey();
   bool _drawAnnotation = false;
   Rect? _draftAnnotation;
   Offset? _drawStart;
-  BootcampAnnotationRegion? _draggedAnnotation;
+  FrameWeaveAnnotationRegion? _draggedAnnotation;
   _AnnotationDragMode? _annotationDragMode;
   Offset? _annotationGestureStartGlobal;
   int? _annotationPointer;
@@ -87,12 +112,19 @@ class _TimelineEditorState extends State<TimelineEditor> {
   final _heightController = TextEditingController();
   final _instructionController = TextEditingController();
 
-  BootcampTimelineProject get project => widget.lesson.timeline;
+  FrameWeaveTimelineProject get project => widget.lesson.timeline;
 
-  final _probe = MediaProbe();
+  late final _probe = widget.mediaProbe ?? MediaProbe();
+  final _inspectorScroll = ScrollController();
+  final _standaloneLayout = StudioLayout();
+  int _editVersion = 0;
   late PlaybackController _playback;
+  final _activePointers = <int>{};
   final Set<String> _selectedIds = {};
-  BootcampTimelineClip? get _selectedClip =>
+  String? _selectedTrackId;
+  FrameWeaveTimelineTrack? get _selectedTrack =>
+      project.tracks.where((track) => track.id == _selectedTrackId).firstOrNull;
+  FrameWeaveTimelineClip? get _selectedClip =>
       project.clips.where((c) => _selectedIds.contains(c.id)).firstOrNull;
   double get _playhead => _playback.position;
   double _lastPosition = -1;
@@ -137,6 +169,18 @@ class _TimelineEditorState extends State<TimelineEditor> {
   @override
   void didUpdateWidget(covariant TimelineEditor oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if ((!oldWidget.suspended && widget.suspended) ||
+        (!oldWidget.previewFullscreen && widget.previewFullscreen)) {
+      _editVersion++;
+    }
+    if ((!oldWidget.previewFullscreen && widget.previewFullscreen) ||
+        (!oldWidget.suspended && widget.suspended) ||
+        oldWidget.lesson != widget.lesson) {
+      // Drag avatars can survive a change of lesson or an offstage source.
+      for (final pointer in _activePointers) {
+        WidgetsBinding.instance.cancelPointer(pointer);
+      }
+    }
     if (oldWidget.lesson != widget.lesson ||
         oldWidget.enablePreview != widget.enablePreview) {
       _playback.dispose();
@@ -183,6 +227,8 @@ class _TimelineEditorState extends State<TimelineEditor> {
     ]) {
       controller.dispose();
     }
+    _inspectorScroll.dispose();
+    _standaloneLayout.dispose();
     _playback.dispose();
     super.dispose();
   }
@@ -190,8 +236,10 @@ class _TimelineEditorState extends State<TimelineEditor> {
   Future<void> _seek(double seconds) => _playback.seek(seconds);
 
   void _restoreSelection() {
+    _editVersion++;
     _endAnnotationGesture();
     _selectedIds.clear();
+    _selectedTrackId = null;
     _selectedAnnotation = project.annotations
         .where((a) => a.id == project.selectedAnnotationId)
         .firstOrNull;
@@ -200,14 +248,16 @@ class _TimelineEditorState extends State<TimelineEditor> {
     }
   }
 
-  void _changed(String label, BootcampTimelineProject before) {
+  void _changed(String label, FrameWeaveTimelineProject before) {
+    _editVersion++;
     project.normalize();
+    _selectedTrackId = _selectedTrack?.id;
     widget.lesson.recordEdit(label, before);
     widget.onChanged();
     if (mounted) setState(() {});
   }
 
-  void _clipChange(String label, BootcampTimelineProject before) {
+  void _clipChange(String label, FrameWeaveTimelineProject before) {
     _changed(label, before);
     unawaited(_playback.refresh());
   }
@@ -220,10 +270,32 @@ class _TimelineEditorState extends State<TimelineEditor> {
     unawaited(_playback.refresh());
   }
 
+  void _showInspectorTop() {
+    if (_inspectorScroll.hasClients && _inspectorScroll.offset != 0) {
+      _inspectorScroll.jumpTo(0);
+    }
+  }
+
+  void _selectTrack(String id) {
+    _showInspectorTop();
+    setState(() {
+      if (id != _selectedTrackId) _collapsed.remove('track');
+      _selectedTrackId = id;
+    });
+  }
+
   void _selectIds(Set<String> ids) => setState(() {
+    _showInspectorTop();
+    if (ids.isNotEmpty && !_selectedIds.contains(ids.last)) {
+      _collapsed.remove('clip');
+    }
     _selectedIds
       ..clear()
       ..addAll(ids);
+    if (ids.isNotEmpty) {
+      final active = project.clips.where((c) => c.id == ids.last).firstOrNull;
+      if (active != null) _selectedTrackId = project.trackFor(active).id;
+    }
     _selectedAnnotation = null;
   });
 
@@ -238,72 +310,15 @@ class _TimelineEditorState extends State<TimelineEditor> {
     _clipChange('删除片段', before);
   }
 
-  Future<void> _addAsset(BootcampTimelineAsset asset) async {
-    final current = widget.lesson;
-    final isMedia =
-        asset.kind == BootcampTimelineAssetKind.video ||
-        asset.kind == BootcampTimelineAssetKind.audio;
-    final source = isMedia ? await _probe.inspect(asset.path) : null;
-    if (!mounted ||
-        current != widget.lesson ||
-        widget.suspended ||
-        current.readOnly) {
-      return;
-    }
-    final length = source != null && source.durationSeconds > 0
-        ? source.durationSeconds
-        : null;
-    final before = project.copy();
-    if (!current.hasDuration && length != null) {
-      project.durationSeconds = length;
-      if (source != null && source.width > 0 && source.height > 0) {
-        project.canvasWidth = source.width;
-        project.canvasHeight = source.height;
-        if (source.fps > 0) project.fps = source.fps;
-      }
-    }
-    final duration = math.min(
-      project.durationSeconds,
-      length ?? (asset.kind == BootcampTimelineAssetKind.text ? 5.0 : 8.0),
-    );
-    final start = _playhead
-        .clamp(0, math.max(0, project.durationSeconds - duration))
-        .toDouble();
-    final clip = BootcampTimelineClip(
-      id: 'clip-${DateTime.now().microsecondsSinceEpoch}',
-      assetId: asset.id,
-      label: asset.label,
-      path: asset.path,
-      kind: asset.kind,
-      startSeconds: start,
-      durationSeconds: duration,
-      sourceDurationSeconds: length,
-      sourceOutSeconds: length == null ? null : duration,
-      text: asset.kind == BootcampTimelineAssetKind.text ? asset.label : null,
-      zIndex: isMedia ? 0 : 1,
-    );
-    TimelineEdits.addClip(project, clip);
-    _selectIds({clip.id});
-    _clipChange('添加素材', before);
-  }
-
   Future<void> _searchSubtitles() async {
     await _playback.pause();
-    if (!mounted) return;
+    if (!mounted || widget.previewFullscreen) return;
     final target = await showDialog<double>(
       context: context,
       builder: (_) =>
           SubtitleBrowser(lesson: widget.lesson, position: _playhead),
     );
     if (mounted && target != null) await _seek(target);
-  }
-
-  void _shortcut(VoidCallback action) {
-    if (FocusManager.instance.primaryFocus?.context
-            ?.findAncestorWidgetOfExactType<EditableText>() ==
-        null) {
-      action();
-    }
   }
 
   Widget _tracks() {
@@ -334,6 +349,9 @@ class _TimelineEditorState extends State<TimelineEditor> {
       }
     }
     return TimelineTracks(
+      key: _trackKey,
+      onDropAsset: (asset, track, seconds) =>
+          _addAsset(asset, dropTrack: track, dropTime: seconds),
       lesson: widget.lesson,
       lessons: lessons,
       lessonIndex: index,
@@ -342,6 +360,8 @@ class _TimelineEditorState extends State<TimelineEditor> {
       scene: widget.selectedScene,
       playback: _playback,
       selectedIds: _selectedIds,
+      selectedTrackId: _selectedTrack?.id,
+      onSelectTrack: _selectTrack,
       onSelect: _selectIds,
       onEdit: _clipChange,
       onLessonTimeSelected: widget.onLessonTimeSelected,
@@ -354,47 +374,58 @@ class _TimelineEditorState extends State<TimelineEditor> {
   }
 
   @override
-  Widget build(BuildContext context) => CallbackShortcuts(
-    bindings: {
-      const SingleActivator(LogicalKeyboardKey.keyZ, control: true): () =>
-          _shortcut(() => _undo()),
-      const SingleActivator(LogicalKeyboardKey.keyY, control: true): () =>
-          _shortcut(() => _undo(redo: true)),
-      const SingleActivator(
-        LogicalKeyboardKey.keyZ,
-        control: true,
-        shift: true,
-      ): () =>
-          _shortcut(() => _undo(redo: true)),
-      const SingleActivator(LogicalKeyboardKey.keyF, control: true):
-          _searchSubtitles,
-      const SingleActivator(LogicalKeyboardKey.delete): () =>
-          _shortcut(_removeClip),
-    },
-    child: Focus(
+  Widget build(BuildContext context) {
+    return Focus(
       autofocus: true,
-      child: Column(
-        children: [
-          Expanded(
-            child: Row(
-              children: [
-                Expanded(
-                  child: ListenableBuilder(
-                    listenable: _playback,
-                    builder: (_, _) => _previewPanel(),
-                  ),
-                ),
-                SizedBox(
-                  width: 320,
-                  // EditableText gets first refusal on Delete and Ctrl+Z.
-                  child: DefaultTextEditingShortcuts(child: _inspectorPanel()),
-                ),
-              ],
-            ),
-          ),
-          SizedBox(height: 292, child: _tracks()),
-        ],
+      onKeyEvent: (_, event) {
+        if (event is KeyUpEvent ||
+            StudioCommand.editingText ||
+            ModalRoute.isCurrentOf(context) == false) {
+          return KeyEventResult.ignored;
+        }
+        return StudioCommand.handle(event, commands);
+      },
+      child: Listener(
+        onPointerDown: (event) => _activePointers.add(event.pointer),
+        onPointerUp: (event) => _activePointers.remove(event.pointer),
+        onPointerCancel: (event) => _activePointers.remove(event.pointer),
+        child: _editor(),
       ),
-    ),
-  );
+    );
+  }
+
+  Widget _editor() {
+    final layout = _layout;
+    return ResizableSplitView(
+      layout: layout,
+      pane: StudioPane.tracks,
+      axis: Axis.vertical,
+      fullscreen: widget.previewFullscreen,
+      defaultSize: (height) => (height / 2).clamp(200.0, 292.0),
+      minSize: 200,
+      minMainSize: 140,
+      // Tracks request the nearest Focus on tap, not Visibility's ExcludeFocus.
+      side: Focus(skipTraversal: true, child: _tracks()),
+      main: ResizableSplitView(
+        layout: layout,
+        pane: StudioPane.inspector,
+        fullscreen: widget.previewFullscreen,
+        defaultSize: (width) => (width - 500).clamp(220.0, 320.0),
+        minSize: 220,
+        maxSize: 600,
+        minMainSize: 380,
+        // EditableText gets first refusal on Delete and Ctrl+Z.
+        side: DefaultTextEditingShortcuts(child: _inspectorPanel()),
+        main: LayoutBuilder(
+          builder: (_, bounds) {
+            final compact = bounds.maxHeight < 270 || bounds.maxWidth < 500;
+            return ListenableBuilder(
+              listenable: _playback,
+              builder: (_, _) => _previewPanel(compact: compact),
+            );
+          },
+        ),
+      ),
+    );
+  }
 }

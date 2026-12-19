@@ -7,6 +7,7 @@ import 'change_summary.dart';
 import 'edit_plans.dart';
 import 'render_tasks.dart';
 import 'repository.dart';
+import 'studio_identity.dart';
 import 'timeline_models.dart';
 
 /// A small, dependency-free MCP server for AI-assisted course editing.
@@ -14,12 +15,32 @@ import 'timeline_models.dart';
 /// The server intentionally works on the persisted course workspace instead
 /// of the Flutter widget tree. This lets an MCP host run beside the desktop
 /// editor, make a safe edit plan, commit it, and let the editor reload it.
-class BootcampMcpServer {
-  BootcampMcpServer(this.repository);
+class FrameWeaveMcpServer {
+  FrameWeaveMcpServer(this.repository, {bool legacyToolNames = false})
+    : _prefix = legacyToolNames ? _legacyPrefix : _toolPrefix;
 
-  static const _instructions =
-      'Read bootcamp_get_course_timeline before editing. Single edits stage by '
-      'default. Preview bootcamp_apply_edit_plan, then pass the returned '
+  static const _toolPrefix = 'frameweave_';
+  static const _legacyPrefix = 'bootcamp_';
+  final String _prefix;
+
+  // Advertise only one namespace per host. Both spellings share validation,
+  // operation IDs, review records and persistence through the same dispatcher.
+  late final _advertisedTools = _prefix == _toolPrefix
+      ? _toolDefinitions
+      : [
+          for (final tool in _toolDefinitions)
+            {
+              ...tool,
+              'name': (tool['name'] as String).replaceFirst(
+                _toolPrefix,
+                _prefix,
+              ),
+            },
+        ];
+
+  String get _instructions =>
+      'Read ${_prefix}get_course_timeline before editing. Single edits stage by '
+      'default. Preview ${_prefix}apply_edit_plan, then pass the returned '
       'plan_id with submit_for_review=true for desktop review OR '
       'dry_run=false and save=true to commit an authorized, unsubmitted plan.';
   static const protocolVersion = '2025-11-25';
@@ -90,7 +111,7 @@ class BootcampMcpServer {
           return _successResponse(id, {
             'protocolVersion': negotiatedVersion,
             'capabilities': {'tools': {}},
-            'serverInfo': {'name': 'bootcamp-video-studio', 'version': '0.1.0'},
+            'serverInfo': _serverInfo,
             'instructions': _instructions,
           });
         case 'server/discover':
@@ -98,7 +119,7 @@ class BootcampMcpServer {
         case 'ping':
           return _successResponse(id, <String, dynamic>{});
         case 'tools/list':
-          return _successResponse(id, {'tools': _toolDefinitions});
+          return _successResponse(id, {'tools': _advertisedTools});
         case 'tools/call':
           return _successResponse(id, await _callTool(params));
         default:
@@ -116,7 +137,10 @@ class BootcampMcpServer {
 
   Future<Map<String, dynamic>> _callTool(Map<String, dynamic> params) async {
     try {
-      final name = _asString(params['name']);
+      final requested = _asString(params['name']);
+      final name = requested.startsWith(_legacyPrefix)
+          ? requested.replaceFirst(_legacyPrefix, _toolPrefix)
+          : requested;
       final tool = _toolDefinitions.firstWhere(
         (tool) => tool['name'] == name,
         orElse: () => throw ArgumentError('Unknown MCP tool $name'),
@@ -153,39 +177,39 @@ class BootcampMcpServer {
     Map<String, dynamic> arguments,
   ) async {
     switch (name) {
-      case 'bootcamp_list_lessons':
+      case 'frameweave_list_lessons':
         return _listLessons(arguments);
-      case 'bootcamp_get_course_timeline':
+      case 'frameweave_get_course_timeline':
         return _getCourseTimeline(arguments);
-      case 'bootcamp_find_assets':
+      case 'frameweave_find_assets':
         return _findAssets(arguments);
-      case 'bootcamp_search_transcript':
+      case 'frameweave_search_transcript':
         return _searchTranscript(arguments);
-      case 'bootcamp_locate_course_content':
+      case 'frameweave_locate_course_content':
         return _locateCourseContent(arguments);
-      case 'bootcamp_list_edit_plans':
+      case 'frameweave_list_edit_plans':
         return _listEditPlans(arguments);
-      case 'bootcamp_apply_edit_plan':
-      case 'bootcamp_trim_clip':
-      case 'bootcamp_add_image_overlay':
-      case 'bootcamp_create_annotation':
-      case 'bootcamp_update_annotation':
-      case 'bootcamp_delete_annotation':
-      case 'bootcamp_create_ai_request':
+      case 'frameweave_apply_edit_plan':
+      case 'frameweave_trim_clip':
+      case 'frameweave_add_image_overlay':
+      case 'frameweave_create_annotation':
+      case 'frameweave_update_annotation':
+      case 'frameweave_delete_annotation':
+      case 'frameweave_create_ai_request':
         return _edit(name, arguments);
-      case 'bootcamp_save_timeline':
+      case 'frameweave_save_timeline':
         return _saveTimeline(arguments);
-      case 'bootcamp_reload_timeline':
+      case 'frameweave_reload_timeline':
         return _reloadTimeline(arguments);
-      case 'bootcamp_start_preview_render':
+      case 'frameweave_start_preview_render':
         return _startPreviewRender(arguments);
-      case 'bootcamp_get_render_task':
+      case 'frameweave_get_render_task':
         return _getRenderTask(arguments);
-      case 'bootcamp_list_render_tasks':
+      case 'frameweave_list_render_tasks':
         return _listRenderTasks(arguments);
-      case 'bootcamp_cancel_render_task':
+      case 'frameweave_cancel_render_task':
         return _cancelRenderTask(arguments);
-      case 'bootcamp_get_change_summary':
+      case 'frameweave_get_change_summary':
         return _getChangeSummary(arguments);
       default:
         throw ArgumentError('Unknown MCP tool $name');
@@ -223,8 +247,12 @@ class BootcampMcpServer {
       'timeline': lesson.timeline.toJson(),
       if (includeAssets) 'assets': lesson.assets.map(_assetJson).toList(),
       'editing_guidance': {
+        'layers':
+            'tracks are topmost first. Match clips by trackId, not kind. '
+            'Audio clips may use a video file. Hidden or muted sources have '
+            'zero gain; otherwise multiply track and clip volume (default 1).',
         'clip_trim':
-            'Use bootcamp_trim_clip or an edit plan. Times are seconds on the '
+            'Use ${_prefix}trim_clip or an edit plan. Times are seconds on the '
             'course timeline.',
         'annotation':
             'Use normalized x, y, width and height values between 0 and 1.',
@@ -402,7 +430,7 @@ class BootcampMcpServer {
     String name,
     Map<String, dynamic> arguments,
   ) async {
-    final batch = name == 'bootcamp_apply_edit_plan';
+    final batch = name == 'frameweave_apply_edit_plan';
     final dryRun = arguments['dry_run'] as bool? ?? batch;
     final save = arguments['save'] == true;
     final submit = arguments['submit_for_review'] == true;
@@ -427,7 +455,7 @@ class BootcampMcpServer {
           ? (arguments['operations'] as List).map(_asMap).toList()
           : [
               {
-                'type': name.substring('bootcamp_'.length),
+                'type': name.substring(_toolPrefix.length),
                 for (final entry in arguments.entries)
                   if (!_editOptions.contains(entry.key)) entry.key: entry.value,
               },
@@ -529,7 +557,7 @@ class BootcampMcpServer {
     return {
       'lesson': _lessonSummary(lesson),
       'task': task.toJson(),
-      'poll_with': 'bootcamp_get_render_task',
+      'poll_with': '${_prefix}get_render_task',
     };
   }
 
@@ -622,6 +650,7 @@ class BootcampMcpServer {
     'revision': lesson.revision,
     'read_only': lesson.readOnly,
     if (lesson.readOnly) 'read_error': lesson.readError,
+    'track_count': lesson.timeline.tracks.length,
     'clip_count': lesson.timeline.clips.length,
     'annotation_count': lesson.timeline.annotations.length,
     'ai_request_count': lesson.timeline.aiRequests.length,
@@ -638,17 +667,25 @@ class BootcampMcpServer {
 
   Map<String, dynamic> _timelineSummary(
     StudioLesson lesson, {
-    BootcampTimelineProject? project,
+    FrameWeaveTimelineProject? project,
   }) {
     final timeline = project ?? lesson.timeline;
     return {
       'duration_seconds': timeline.durationSeconds,
+      'tracks': timeline.tracks.map((track) => track.toJson()).toList(),
       'clips': timeline.clips
           .map(
             (clip) => {
               'id': clip.id,
               'kind': clip.kind.name,
               'track': clip.trackKind.name,
+              'track_id': timeline.trackFor(clip).id,
+              'hidden': clip.hidden,
+              if (clip.trackKind.hasSound) ...{
+                'muted': clip.muted,
+                'volume': clip.volume,
+                'audio_gain': timeline.audioGainFor(clip),
+              },
               'start_seconds': clip.startSeconds,
               'duration_seconds': clip.durationSeconds,
               'source_in_seconds': clip.sourceInSeconds,
@@ -696,11 +733,13 @@ class BootcampMcpServer {
     '_meta': _serverMeta,
   };
 
+  static const _serverInfo = {
+    'name': StudioIdentity.server,
+    'title': StudioIdentity.title,
+    'version': '0.1.0',
+  };
   static const _serverMeta = {
-    'io.modelcontextprotocol/serverInfo': {
-      'name': 'bootcamp-video-studio',
-      'version': '0.1.0',
-    },
+    'io.modelcontextprotocol/serverInfo': _serverInfo,
   };
 
   static Map<String, dynamic> _successResponse(
@@ -947,7 +986,7 @@ class BootcampMcpServer {
         };
       }
       if (!properties.containsKey('save')) continue;
-      final type = (tool['name'] as String).substring('bootcamp_'.length);
+      final type = (tool['name'] as String).substring(_toolPrefix.length);
       final batch = type == 'apply_edit_plan';
       if (batch) {
         properties['operations']['items'] = {'oneOf': variants};
@@ -1008,7 +1047,7 @@ class BootcampMcpServer {
 
   static const List<Map<String, dynamic>> _templates = [
     {
-      'name': 'bootcamp_list_edit_plans',
+      'name': 'frameweave_list_edit_plans',
       'description':
           'List proposals handed to the desktop reviewer for this lesson.',
       'inputSchema': {
@@ -1018,7 +1057,7 @@ class BootcampMcpServer {
       },
     },
     {
-      'name': 'bootcamp_list_lessons',
+      'name': 'frameweave_list_lessons',
       'description':
           'List course lessons and their timeline summaries. Start here when '
           'the user refers to a lesson by title or number.',
@@ -1031,7 +1070,7 @@ class BootcampMcpServer {
       },
     },
     {
-      'name': 'bootcamp_get_course_timeline',
+      'name': 'frameweave_get_course_timeline',
       'description':
           'Read the course timeline, assets, annotations and AI requests '
           'before proposing an edit.',
@@ -1045,7 +1084,7 @@ class BootcampMcpServer {
       },
     },
     {
-      'name': 'bootcamp_find_assets',
+      'name': 'frameweave_find_assets',
       'description':
           'Find usable course assets by kind or natural-language query.',
       'inputSchema': {
@@ -1063,7 +1102,7 @@ class BootcampMcpServer {
       },
     },
     {
-      'name': 'bootcamp_search_transcript',
+      'name': 'frameweave_search_transcript',
       'description':
           'Search lesson subtitles and return matching time-coded transcript '
           'cues with nearby context. Exact phrase matching falls back to '
@@ -1080,7 +1119,7 @@ class BootcampMcpServer {
       },
     },
     {
-      'name': 'bootcamp_locate_course_content',
+      'name': 'frameweave_locate_course_content',
       'description':
           'Locate likely course moments from a natural-language request using '
           'subtitle context and scene metadata. Results are heuristic and '
@@ -1096,7 +1135,7 @@ class BootcampMcpServer {
       },
     },
     {
-      'name': 'bootcamp_apply_edit_plan',
+      'name': 'frameweave_apply_edit_plan',
       'description':
           'Apply a semantic multi-step course edit. Use dry_run=true first '
           'to preview the resulting timeline, then use dry_run=false and '
@@ -1124,7 +1163,7 @@ class BootcampMcpServer {
       },
     },
     {
-      'name': 'bootcamp_trim_clip',
+      'name': 'frameweave_trim_clip',
       'description':
           'Trim or reposition one clip while preserving source in/out bounds.',
       'inputSchema': {
@@ -1143,7 +1182,7 @@ class BootcampMcpServer {
       },
     },
     {
-      'name': 'bootcamp_add_image_overlay',
+      'name': 'frameweave_add_image_overlay',
       'description':
           'Add an image asset as a positioned overlay on the course timeline.',
       'inputSchema': {
@@ -1156,7 +1195,7 @@ class BootcampMcpServer {
           'start_seconds': _startTime,
           'duration_seconds': {
             'type': 'number',
-            'minimum': BootcampTimelineClip.minimumDuration,
+            'minimum': FrameWeaveTimelineClip.minimumDuration,
           },
           'x': _unit,
           'y': _unit,
@@ -1170,7 +1209,7 @@ class BootcampMcpServer {
       },
     },
     {
-      'name': 'bootcamp_create_annotation',
+      'name': 'frameweave_create_annotation',
       'description':
           'Create a time-bounded normalized region for review or AI guidance.',
       'inputSchema': {
@@ -1192,7 +1231,7 @@ class BootcampMcpServer {
       },
     },
     {
-      'name': 'bootcamp_update_annotation',
+      'name': 'frameweave_update_annotation',
       'description':
           'Edit annotation text, time range, normalized region or AI status.',
       'inputSchema': {
@@ -1206,7 +1245,7 @@ class BootcampMcpServer {
       },
     },
     {
-      'name': 'bootcamp_delete_annotation',
+      'name': 'frameweave_delete_annotation',
       'description': 'Delete an annotation. Linked AI requests are retained unless cascade=true.',
       'inputSchema': {
         'type': 'object',
@@ -1220,7 +1259,7 @@ class BootcampMcpServer {
       },
     },
     {
-      'name': 'bootcamp_create_ai_request',
+      'name': 'frameweave_create_ai_request',
       'description':
           'Turn an annotation into a durable AI optimization request in the '
           'course outbox.',
@@ -1239,7 +1278,7 @@ class BootcampMcpServer {
       },
     },
     {
-      'name': 'bootcamp_save_timeline',
+      'name': 'frameweave_save_timeline',
       'description': 'Persist the current AI edit session to course metadata.',
       'inputSchema': {
         'type': 'object',
@@ -1248,7 +1287,7 @@ class BootcampMcpServer {
       },
     },
     {
-      'name': 'bootcamp_reload_timeline',
+      'name': 'frameweave_reload_timeline',
       'description':
           'Reload the persisted course timeline so the AI session and desktop '
           'editor share the same saved state.',
@@ -1262,7 +1301,7 @@ class BootcampMcpServer {
       },
     },
     {
-      'name': 'bootcamp_start_preview_render',
+      'name': 'frameweave_start_preview_render',
       'description':
           'Start an asynchronous local ffmpeg preview render for a lesson or '
           'time range. Poll the returned task id.',
@@ -1284,7 +1323,7 @@ class BootcampMcpServer {
       },
     },
     {
-      'name': 'bootcamp_get_render_task',
+      'name': 'frameweave_get_render_task',
       'description': 'Read the status of a preview render task.',
       'inputSchema': {
         'type': 'object',
@@ -1299,7 +1338,7 @@ class BootcampMcpServer {
       },
     },
     {
-      'name': 'bootcamp_list_render_tasks',
+      'name': 'frameweave_list_render_tasks',
       'description': 'List preview render tasks, optionally for one lesson.',
       'inputSchema': {
         'type': 'object',
@@ -1307,7 +1346,7 @@ class BootcampMcpServer {
       },
     },
     {
-      'name': 'bootcamp_cancel_render_task',
+      'name': 'frameweave_cancel_render_task',
       'description': 'Cancel a running preview render task.',
       'inputSchema': {
         'type': 'object',
@@ -1322,7 +1361,7 @@ class BootcampMcpServer {
       },
     },
     {
-      'name': 'bootcamp_get_change_summary',
+      'name': 'frameweave_get_change_summary',
       'description':
           'Summarize timeline changes against the MCP session baseline for '
           'human review and approval.',

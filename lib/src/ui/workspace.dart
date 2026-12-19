@@ -11,13 +11,19 @@ import '../course_structure.dart';
 import '../edit_plans.dart';
 import '../render_tasks.dart';
 import '../repository.dart';
+import '../studio_identity.dart';
 import '../timeline_models.dart';
+import 'command_palette.dart';
 import 'common.dart';
+import 'studio_notice.dart';
 import 'render_dialog.dart';
+import 'resizable_split_view.dart';
+import 'studio_layout.dart';
 import 'timeline_editor.dart';
 import 'workspace_dialogs.dart';
 
 part 'navigation.dart';
+part 'workspace_commands.dart';
 
 enum StudioView { modules, timeline }
 
@@ -26,11 +32,15 @@ class StudioShell extends StatefulWidget {
     this.repository,
     this.enablePreview = true,
     this.windowControls = true,
+    this.setFullscreen,
+    this.layoutFile,
     super.key,
   });
+  final File? layoutFile;
   final StudioRepository? repository;
   final bool enablePreview;
   final bool windowControls;
+  final Future<void> Function(bool)? setFullscreen;
 
   @override
   State<StudioShell> createState() => _StudioShellState();
@@ -39,6 +49,7 @@ class StudioShell extends StatefulWidget {
 class _StudioShellState extends State<StudioShell> {
   late final _repository =
       widget.repository ?? StudioRepository(StudioRepository.resolveRoot());
+  late final _layout = StudioLayout(widget.layoutFile);
   late final _reviews = ReviewQueue(_repository);
   late final _renders = PreviewRenderService(_repository.rootPath);
   late final AppLifecycleListener _lifecycle;
@@ -47,7 +58,7 @@ class _StudioShellState extends State<StudioShell> {
   List<StudioLesson> _lessons = const [];
   StudioView _view = StudioView.timeline;
   int _index = 0;
-  int _editorRevision = 0;
+  var _editorKey = GlobalKey<TimelineCommandState>();
   int _seekRevision = 0;
   double _time = 0;
   StudioScene? _scene;
@@ -57,6 +68,10 @@ class _StudioShellState extends State<StudioShell> {
   bool _allowExit = false;
   bool _continuous = true;
   bool _autoPlay = false;
+  bool _workspaceFullscreen = false;
+  bool _previewFullscreen = false;
+  bool _switchingFullscreen = false;
+  bool get _fullscreen => _workspaceFullscreen || _previewFullscreen;
   StudioLesson? get _current => _lessons.isEmpty ? null : _lessons[_index];
 
   @override
@@ -69,11 +84,63 @@ class _StudioShellState extends State<StudioShell> {
   @override
   void dispose() {
     _lifecycle.dispose();
+    _layout.dispose();
     for (final timer in _timers.values) {
       timer.cancel();
     }
     super.dispose();
   }
+
+  Future<bool> _requestFullscreen(bool fullscreen) async {
+    final request = widget.setFullscreen;
+    if (request == null) return false;
+    try {
+      await request(fullscreen);
+      return true;
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('切换全屏失败：$error')));
+      }
+      return false;
+    }
+  }
+
+  // A preview opened from a fullscreen workspace only changes the layout.
+  // Keep the original Windows placement until the outer mode exits.
+  Future<void> _changeMode({
+    required bool workspace,
+    bool preview = false,
+  }) async {
+    if (_switchingFullscreen) return;
+    _switchingFullscreen = true;
+    try {
+      final fullscreen = workspace || preview;
+      if (fullscreen != _fullscreen && !await _requestFullscreen(fullscreen)) {
+        return;
+      }
+      if (!mounted) return;
+      setState(() {
+        _workspaceFullscreen = workspace;
+        _previewFullscreen = preview;
+      });
+    } finally {
+      _switchingFullscreen = false;
+    }
+  }
+
+  void _toggleFullscreen() {
+    if (_previewFullscreen) {
+      _togglePreview();
+    } else {
+      _changeMode(workspace: !_workspaceFullscreen);
+    }
+  }
+
+  void _togglePreview() => _changeMode(
+    workspace: _workspaceFullscreen,
+    preview: !_previewFullscreen,
+  );
 
   Future<void> _load() async {
     if (_error != null) setState(() => _error = null);
@@ -133,9 +200,11 @@ class _StudioShellState extends State<StudioShell> {
       final next = _lessons[i];
       if (next.readOnly || !next.hasDuration) continue;
       for (final clip in next.timeline.visibleClips) {
-        if (clip.kind != BootcampTimelineAssetKind.video ||
-            clip.path.isEmpty ||
-            !await File(clip.path).exists()) {
+        final playable =
+            clip.kind == FrameWeaveTimelineAssetKind.video ||
+            (clip.kind == FrameWeaveTimelineAssetKind.audio &&
+                next.timeline.audioGainFor(clip) > 0);
+        if (!playable || clip.path.isEmpty || !await File(clip.path).exists()) {
           continue;
         }
         if (mounted &&
@@ -193,7 +262,7 @@ class _StudioShellState extends State<StudioShell> {
       _time = _time.clamp(0.0, lesson.timeline.durationSeconds);
       _scene = lesson.sceneAt(_time);
       _autoPlay = false;
-      _editorRevision++;
+      _editorKey = GlobalKey<TimelineCommandState>();
       _notice = notice;
     });
   }
@@ -222,6 +291,7 @@ class _StudioShellState extends State<StudioShell> {
     }
     if (mounted) {
       setState(() => _notice = '第 ${lesson.number} 课已保存 · v${lesson.revision}');
+      StudioNotice.show(context, '时间线已保存 · v${lesson.revision}');
     }
     await _clearDraft(lesson);
     return true;
@@ -306,6 +376,7 @@ class _StudioShellState extends State<StudioShell> {
           await _clearDraft(lesson);
         }
       }
+      await _layout.saved;
       _allowExit = true;
       return AppExitResponse.exit;
     } catch (error) {
@@ -434,13 +505,15 @@ class _StudioShellState extends State<StudioShell> {
     StudioLesson lesson, {
     double? start,
     double? end,
-    BootcampTimelineProject? candidate,
+    FrameWeaveTimelineProject? candidate,
   }) => showDialog<void>(
     context: context,
     builder: (_) => RenderDialog(
+      workspaceContext: context,
       lesson: lesson,
       service: _renders,
       enablePreview: widget.enablePreview,
+      setFullscreen: _fullscreen ? null : _requestFullscreen,
       scene: _scene,
       start: start,
       end: end,
@@ -464,9 +537,15 @@ class _StudioShellState extends State<StudioShell> {
       duration += item.courseDuration;
     }
     return TimelineEditor(
-      key: ValueKey(_editorRevision),
+      key: _editorKey,
       lesson: lesson,
       enablePreview: widget.enablePreview,
+      mediaProbe: _repository.probe,
+      layout: _layout,
+      previewFullscreen: _previewFullscreen,
+      onTogglePreviewFullscreen: widget.setFullscreen == null
+          ? null
+          : _togglePreview,
       autoPlay: _autoPlay,
       suspended: _busy,
       onChanged: () => _changed(lesson),
@@ -486,8 +565,24 @@ class _StudioShellState extends State<StudioShell> {
     );
   }
 
+  Widget _fullscreenButton() => IconButton(
+    key: const ValueKey('workspace-fullscreen'),
+    tooltip: _fullscreen ? '退出全屏 (Esc)' : '全屏 (F11)',
+    onPressed: _toggleFullscreen,
+    icon: Icon(_fullscreen ? Icons.fullscreen_exit : Icons.fullscreen),
+  );
+
   Widget _title(StudioLesson? lesson) {
-    final enabled = !_busy && lesson != null && !lesson.readOnly;
+    if (_fullscreen) {
+      // There is no perspective bar during startup or after a load error.
+      if (lesson == null || _error != null) {
+        return Align(
+          alignment: Alignment.centerRight,
+          child: _fullscreenButton(),
+        );
+      }
+      return const SizedBox.shrink();
+    }
     final dirty = lesson?.dirty ?? false;
     final title = Row(
       children: [
@@ -496,7 +591,7 @@ class _StudioShellState extends State<StudioShell> {
         const SizedBox(width: 9),
         const Flexible(
           child: Text(
-            'Bootcamp Video Studio',
+            StudioIdentity.title,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(fontWeight: FontWeight.w700),
@@ -531,44 +626,22 @@ class _StudioShellState extends State<StudioShell> {
           Expanded(
             child: widget.windowControls ? MoveWindow(child: title) : title,
           ),
-          IconButton(
-            tooltip: _continuous ? '关闭跨课连播' : '开启跨课连播',
-            color: _continuous ? const Color(0xffaebdff) : null,
-            onPressed: enabled
-                ? () => setState(() => _continuous = !_continuous)
-                : null,
-            icon: const Icon(Icons.playlist_play, size: 20),
-          ),
-          IconButton(
-            tooltip: '审核 MCP 计划',
-            onPressed: enabled ? () => _perform(_review) : null,
-            icon: const Icon(Icons.rate_review_outlined, size: 18),
-          ),
-          IconButton(
-            tooltip: '渲染预览与任务',
-            onPressed: enabled ? () => _perform(_render) : null,
-            icon: const Icon(Icons.movie_creation_outlined, size: 18),
-          ),
-          IconButton(
-            tooltip: '草稿与历史版本',
-            onPressed: enabled ? () => _perform(_snapshots) : null,
-            icon: const Icon(Icons.history, size: 19),
-          ),
-          IconButton(
-            tooltip: '重新加载时间线',
-            onPressed: lesson != null && !_busy
-                ? () => _perform(_reload)
-                : null,
-            icon: const Icon(Icons.refresh_rounded, size: 18),
-          ),
-          IconButton(
-            tooltip: '保存时间线',
-            onPressed: enabled && dirty ? () => _perform(_save) : null,
-            icon: const Icon(Icons.save_outlined, size: 18),
-          ),
+          _actions(lesson),
           if (widget.windowControls) ...[
             MinimizeWindowButton(colors: colors),
-            MaximizeWindowButton(colors: colors),
+            Builder(
+              builder: (context) {
+                // Also refresh after a title double-click or a Windows shortcut.
+                MediaQuery.sizeOf(context);
+                final maximized = appWindow.isMaximized;
+                return Tooltip(
+                  message: maximized ? '还原' : '最大化',
+                  child: maximized
+                      ? RestoreWindowButton(colors: colors)
+                      : MaximizeWindowButton(colors: colors),
+                );
+              },
+            ),
             CloseWindowButton(
               onPressed: () async {
                 if (await _requestExit() == AppExitResponse.exit) {
@@ -589,13 +662,137 @@ class _StudioShellState extends State<StudioShell> {
     );
   }
 
+  Widget _actions(StudioLesson? lesson) {
+    final enabled = !_busy && lesson != null && !lesson.readOnly;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (lesson != null)
+          IconButton(
+            key: const ValueKey('workspace-commands'),
+            tooltip: '命令面板 (Ctrl+K)',
+            onPressed: _busy ? null : _openCommands,
+            icon: const Icon(Icons.keyboard_command_key, size: 18),
+          ),
+        if (lesson != null)
+          StudioLayoutMenu(
+            layout: _layout,
+            editing: _view == StudioView.timeline && !lesson.readOnly,
+          ),
+        IconButton(
+          tooltip: _continuous ? '关闭跨课连播' : '开启跨课连播',
+          color: _continuous ? const Color(0xffaebdff) : null,
+          onPressed: enabled
+              ? () => setState(() => _continuous = !_continuous)
+              : null,
+          icon: const Icon(Icons.playlist_play, size: 20),
+        ),
+        IconButton(
+          tooltip: '审核 MCP 计划',
+          onPressed: enabled ? () => _perform(_review) : null,
+          icon: const Icon(Icons.rate_review_outlined, size: 18),
+        ),
+        IconButton(
+          tooltip: '渲染预览与任务',
+          onPressed: enabled ? () => _perform(_render) : null,
+          icon: const Icon(Icons.movie_creation_outlined, size: 18),
+        ),
+        IconButton(
+          tooltip: '草稿与历史版本',
+          onPressed: enabled ? () => _perform(_snapshots) : null,
+          icon: const Icon(Icons.history, size: 19),
+        ),
+        IconButton(
+          tooltip: '重新加载时间线',
+          onPressed: lesson != null && !_busy ? () => _perform(_reload) : null,
+          icon: const Icon(Icons.refresh_rounded, size: 18),
+        ),
+        IconButton(
+          tooltip: '保存时间线',
+          onPressed: enabled && lesson.dirty ? () => _perform(_save) : null,
+          icon: const Icon(Icons.save_outlined, size: 18),
+        ),
+        if (widget.setFullscreen != null) _fullscreenButton(),
+      ],
+    );
+  }
+
+  Widget _workspace(StudioLesson lesson) => AbsorbPointer(
+    absorbing: _busy,
+    child: ExcludeFocus(
+      excluding: _busy,
+      child: ResizableSplitView(
+        layout: _layout,
+        pane: StudioPane.courses,
+        leading: true,
+        fullscreen: _previewFullscreen,
+        defaultSize: (width) => (width - 820).clamp(160.0, 280.0),
+        minSize: 160,
+        maxSize: 520,
+        minMainSize: 600,
+        side: _LessonRail(
+          lessons: _lessons,
+          selected: _index,
+          selectedSceneId: _scene?.id,
+          onSelected: (i) => _select(i, 0, timeline: false),
+          onSceneSelected: _selectScene,
+        ),
+        main: Column(
+          children: [
+            Visibility(
+              visible: !_previewFullscreen,
+              child: _PerspectiveBar(
+                lesson: lesson,
+                view: _view,
+                notice: _notice,
+                actions: _workspaceFullscreen
+                    ? IconButtonTheme(
+                        data: IconButtonThemeData(
+                          style: IconButton.styleFrom(
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            minimumSize: const Size.square(30),
+                            fixedSize: const Size.square(30),
+                            padding: EdgeInsets.zero,
+                          ),
+                        ),
+                        child: _actions(lesson),
+                      )
+                    : null,
+                onViewChanged: (view) => setState(() {
+                  _view = view;
+                  _autoPlay = false;
+                }),
+              ),
+            ),
+            Expanded(child: _body(lesson)),
+          ],
+        ),
+      ),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final lesson = _current;
-    return CallbackShortcuts(
-      bindings: {
-        const SingleActivator(LogicalKeyboardKey.keyS, control: true): () =>
-            _perform(_save),
+    return FocusScope(
+      autofocus: true,
+      onKeyEvent: (_, event) {
+        if (event is KeyUpEvent || ModalRoute.isCurrentOf(context) == false) {
+          return KeyEventResult.ignored;
+        }
+        final result = StudioCommand.handle(event, _workspaceCommands());
+        if (result == KeyEventResult.handled ||
+            _busy ||
+            StudioCommand.editingText ||
+            FocusManager.instance.primaryFocus?.context
+                    ?.findAncestorWidgetOfExactType<TimelineEditor>() !=
+                null) {
+          return result;
+        }
+        return StudioCommand.handle(
+          event,
+          _editorKey.currentState?.commands ?? const [],
+        );
       },
       child: Scaffold(
         body: Column(
@@ -608,41 +805,7 @@ class _StudioShellState extends State<StudioShell> {
             else if (lesson == null)
               const Expanded(child: Center(child: CircularProgressIndicator()))
             else
-              Expanded(
-                child: AbsorbPointer(
-                  absorbing: _busy,
-                  child: ExcludeFocus(
-                    excluding: _busy,
-                    child: Row(
-                      children: [
-                        _LessonRail(
-                          lessons: _lessons,
-                          selected: _index,
-                          selectedSceneId: _scene?.id,
-                          onSelected: (i) => _select(i, 0, timeline: false),
-                          onSceneSelected: (id) => _selectScene(_index, id),
-                        ),
-                        Expanded(
-                          child: Column(
-                            children: [
-                              _PerspectiveBar(
-                                lesson: lesson,
-                                view: _view,
-                                notice: _notice,
-                                onViewChanged: (view) => setState(() {
-                                  _view = view;
-                                  _autoPlay = false;
-                                }),
-                              ),
-                              Expanded(child: _body(lesson)),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
+              Expanded(child: _workspace(lesson)),
           ],
         ),
       ),

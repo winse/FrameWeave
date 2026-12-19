@@ -104,19 +104,10 @@ class _RenderFiles {
     }
   }
 
+  final _store = WorkspaceStore();
+
   Future<void> save(PreviewRenderTask task) async {
-    final record = _record(task.id);
-    final temporary = await File('${record.path}.${_nonce()}.tmp')
-        .create(exclusive: true);
-    try {
-      await temporary.writeAsString(
-        '${jsonEncode(task.toJson())}\n',
-        flush: true,
-      );
-      await temporary.rename(record.path);
-    } finally {
-      await _removeIfPresent(temporary);
-    }
+    await _store.writeJson(_record(task.id), task.toJson());
   }
 
   // The OS drops the lock on owner exit, including abnormal termination.

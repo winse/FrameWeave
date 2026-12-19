@@ -1,11 +1,96 @@
 import 'dart:math' as math;
 
-enum BootcampTimelineAssetKind { video, image, audio, text, subtitle }
+enum FrameWeaveTimelineAssetKind { video, image, audio, text, subtitle }
 
-enum BootcampTimelineTrackKind { video, image, text, subtitle, audio }
+enum FrameWeaveTimelineTrackKind {
+  video('视频'),
+  image('图片'),
+  text('文字'),
+  subtitle('字幕'),
+  audio('音频');
 
-class BootcampTimelineAsset {
-  BootcampTimelineAsset({
+  const FrameWeaveTimelineTrackKind(this.label);
+  final String label;
+
+  bool get hasSound => this == video || this == audio;
+}
+
+/// A row is identified independently of its kind and current position.
+class FrameWeaveTimelineTrack {
+  FrameWeaveTimelineTrack({
+    required this.id,
+    required this.kind,
+    required this.label,
+    this.hidden = false,
+    this.muted = false,
+    this.volume = 1,
+    Map<String, dynamic>? extra,
+  }) : extra = _cloneMap(extra);
+
+  factory FrameWeaveTimelineTrack.fromJson(Object? value) {
+    final map = _asMap(value);
+    final id = _asString(map['id']);
+    final kind = FrameWeaveTimelineTrackKind.values
+        .where((item) => item.name == map['kind'])
+        .firstOrNull;
+    if (id.isEmpty || kind == null) {
+      throw const FormatException('图层 ID 或类型无效');
+    }
+    return FrameWeaveTimelineTrack(
+      id: id,
+      kind: kind,
+      label: _asString(map['label'], fallback: kind.label),
+      hidden: _asBool(map['hidden']),
+      muted: _asBool(map['muted']),
+      volume: _volume(map['volume']),
+      extra: _withoutKnownKeys(map, const {
+        'id',
+        'kind',
+        'label',
+        'hidden',
+        'muted',
+        'volume',
+      }),
+    );
+  }
+
+  final String id;
+  final FrameWeaveTimelineTrackKind kind;
+  String label;
+  bool hidden;
+  bool muted;
+  double volume;
+  final Map<String, dynamic> extra;
+
+  FrameWeaveTimelineTrack copy() => FrameWeaveTimelineTrack(
+    id: id,
+    kind: kind,
+    label: label,
+    hidden: hidden,
+    muted: muted,
+    volume: volume,
+    extra: extra,
+  );
+
+  Map<String, dynamic> toJson() => {
+    ..._cloneMap(extra),
+    'id': id,
+    'kind': kind.name,
+    'label': label,
+    if (hidden) 'hidden': true,
+    if (muted) 'muted': true,
+    if (volume != 1) 'volume': volume,
+  };
+}
+
+double _volume(Object? value) {
+  final gain = _asDouble(value, fallback: 1);
+  if (gain < 0 || gain > 1) throw const FormatException('音量须在 0 到 1 之间');
+  return gain;
+}
+
+class FrameWeaveTimelineAsset {
+  FrameWeaveTimelineAsset({
     required this.id,
     required this.label,
     required this.path,
@@ -14,9 +99,9 @@ class BootcampTimelineAsset {
     Map<String, dynamic>? extra,
   }) : extra = _cloneMap(extra);
 
-  factory BootcampTimelineAsset.fromJson(Object? value) {
+  factory FrameWeaveTimelineAsset.fromJson(Object? value) {
     final map = _asMap(value);
-    return BootcampTimelineAsset(
+    return FrameWeaveTimelineAsset(
       id: _asString(map['id']),
       label: _asString(map['label'], fallback: '未命名素材'),
       path: _asString(map['path']),
@@ -35,24 +120,12 @@ class BootcampTimelineAsset {
   final String id;
   final String label;
   final String path;
-  final BootcampTimelineAssetKind kind;
+  final FrameWeaveTimelineAssetKind kind;
   final bool exists;
   final Map<String, dynamic> extra;
 
-  BootcampTimelineTrackKind get trackKind {
-    switch (kind) {
-      case BootcampTimelineAssetKind.video:
-        return BootcampTimelineTrackKind.video;
-      case BootcampTimelineAssetKind.image:
-        return BootcampTimelineTrackKind.image;
-      case BootcampTimelineAssetKind.audio:
-        return BootcampTimelineTrackKind.audio;
-      case BootcampTimelineAssetKind.text:
-        return BootcampTimelineTrackKind.text;
-      case BootcampTimelineAssetKind.subtitle:
-        return BootcampTimelineTrackKind.subtitle;
-    }
-  }
+  FrameWeaveTimelineTrackKind get trackKind =>
+      FrameWeaveTimelineTrackKind.values.byName(kind.name);
 
   Map<String, dynamic> toJson() => {
     ..._cloneMap(extra),
@@ -64,8 +137,8 @@ class BootcampTimelineAsset {
   };
 }
 
-class BootcampTimelineClip {
-  BootcampTimelineClip({
+class FrameWeaveTimelineClip {
+  FrameWeaveTimelineClip({
     required this.id,
     required this.assetId,
     required this.label,
@@ -82,15 +155,18 @@ class BootcampTimelineClip {
     this.height = 1,
     this.opacity = 1,
     this.zIndex = 0,
+    this.trackId,
+    this.muted = false,
+    this.volume = 1,
     this.locked = false,
     this.hidden = false,
     this.text,
     Map<String, dynamic>? extra,
   }) : extra = _cloneMap(extra);
 
-  factory BootcampTimelineClip.fromJson(Object? value) {
+  factory FrameWeaveTimelineClip.fromJson(Object? value) {
     final map = _asMap(value);
-    return BootcampTimelineClip(
+    return FrameWeaveTimelineClip(
       id: _asString(
         map['id'],
         fallback: 'clip-${DateTime.now().microsecondsSinceEpoch}',
@@ -117,6 +193,9 @@ class BootcampTimelineClip {
       height: _asDouble(map['height'], fallback: 1),
       opacity: _asDouble(map['opacity'], fallback: 1),
       zIndex: _asInt(map['zIndex']),
+      trackId: map['trackId'] == null ? null : _asString(map['trackId']),
+      muted: _asBool(map['muted']),
+      volume: _volume(map['volume']),
       locked: _asBool(map['locked']),
       hidden: _asBool(map['hidden']),
       text: map['text'] == null ? null : _asString(map['text']),
@@ -137,6 +216,9 @@ class BootcampTimelineClip {
         'height',
         'opacity',
         'zIndex',
+        'trackId',
+        'muted',
+        'volume',
         'locked',
         'hidden',
         'text',
@@ -150,7 +232,7 @@ class BootcampTimelineClip {
   String assetId;
   String label;
   String path;
-  BootcampTimelineAssetKind kind;
+  FrameWeaveTimelineAssetKind kind;
   double startSeconds;
   double durationSeconds;
   double sourceInSeconds;
@@ -162,6 +244,9 @@ class BootcampTimelineClip {
   double height;
   double opacity;
   int zIndex;
+  String? trackId;
+  bool muted;
+  double volume;
   bool locked;
   bool hidden;
   String? text;
@@ -175,22 +260,10 @@ class BootcampTimelineClip {
   bool isVisibleAt(double seconds) =>
       !hidden && seconds >= startSeconds && seconds < endSeconds;
 
-  BootcampTimelineTrackKind get trackKind {
-    switch (kind) {
-      case BootcampTimelineAssetKind.video:
-        return BootcampTimelineTrackKind.video;
-      case BootcampTimelineAssetKind.image:
-        return BootcampTimelineTrackKind.image;
-      case BootcampTimelineAssetKind.audio:
-        return BootcampTimelineTrackKind.audio;
-      case BootcampTimelineAssetKind.text:
-        return BootcampTimelineTrackKind.text;
-      case BootcampTimelineAssetKind.subtitle:
-        return BootcampTimelineTrackKind.subtitle;
-    }
-  }
+  FrameWeaveTimelineTrackKind get trackKind =>
+      FrameWeaveTimelineTrackKind.values.byName(kind.name);
 
-  BootcampTimelineClip copy() => BootcampTimelineClip(
+  FrameWeaveTimelineClip copy() => FrameWeaveTimelineClip(
     id: id,
     assetId: assetId,
     label: label,
@@ -207,6 +280,9 @@ class BootcampTimelineClip {
     height: height,
     opacity: opacity,
     zIndex: zIndex,
+    trackId: trackId,
+    muted: muted,
+    volume: volume,
     locked: locked,
     hidden: hidden,
     text: text,
@@ -257,8 +333,8 @@ class BootcampTimelineClip {
   }) {
     final minimum = _effectiveMinimum(minimumDuration);
     final timedSource =
-        kind == BootcampTimelineAssetKind.video ||
-        kind == BootcampTimelineAssetKind.audio;
+        kind == FrameWeaveTimelineAssetKind.video ||
+        kind == FrameWeaveTimelineAssetKind.audio;
     final earliest = timedSource
         ? math.max(0.0, startSeconds - sourceInSeconds)
         : 0.0;
@@ -316,8 +392,14 @@ class BootcampTimelineClip {
       _minimumProjectDuration,
       projectDuration,
     );
+    // A detached stream can have less than 100 ms left after the source
+    // in-point. Never move this trim earlier merely to meet a drag minimum.
+    final span = effectiveSourceOutSeconds - sourceInSeconds;
+    final retained = trackKind.hasSound && sourceOutSeconds != null && span > 0
+        ? math.min(minimumDuration, span)
+        : minimumDuration;
     final minimum = math.min(
-      _effectiveMinimum(minimumDuration),
+      _effectiveMinimum(retained),
       boundedProjectDuration,
     );
     startSeconds = startSeconds
@@ -358,6 +440,7 @@ class BootcampTimelineClip {
     width = width.clamp(0.05, math.max(0.05, 1 - x)).toDouble();
     height = height.clamp(0.05, math.max(0.05, 1 - y)).toDouble();
     opacity = opacity.clamp(0, 1).toDouble();
+    volume = _volume(volume);
   }
 
   Map<String, dynamic> toJson() => {
@@ -379,14 +462,17 @@ class BootcampTimelineClip {
     'height': height,
     'opacity': opacity,
     'zIndex': zIndex,
+    if (trackId != null) 'trackId': trackId,
+    if (muted) 'muted': true,
+    if (volume != 1) 'volume': volume,
     if (locked) 'locked': true,
     if (hidden) 'hidden': true,
     if (text != null) 'text': text,
   };
 }
 
-class BootcampAnnotationRegion {
-  BootcampAnnotationRegion({
+class FrameWeaveAnnotationRegion {
+  FrameWeaveAnnotationRegion({
     required this.id,
     required this.startSeconds,
     required this.endSeconds,
@@ -401,9 +487,9 @@ class BootcampAnnotationRegion {
     Map<String, dynamic>? extra,
   }) : extra = _cloneMap(extra);
 
-  factory BootcampAnnotationRegion.fromJson(Object? value) {
+  factory FrameWeaveAnnotationRegion.fromJson(Object? value) {
     final map = _asMap(value);
-    return BootcampAnnotationRegion(
+    return FrameWeaveAnnotationRegion(
       id: _asString(
         map['id'],
         fallback: 'annotation-${DateTime.now().microsecondsSinceEpoch}',
@@ -477,7 +563,7 @@ class BootcampAnnotationRegion {
         .toDouble();
   }
 
-  BootcampAnnotationRegion copy() => BootcampAnnotationRegion(
+  FrameWeaveAnnotationRegion copy() => FrameWeaveAnnotationRegion(
     id: id,
     startSeconds: startSeconds,
     endSeconds: endSeconds,
@@ -508,8 +594,8 @@ class BootcampAnnotationRegion {
   };
 }
 
-class BootcampAiOptimizationRequest {
-  BootcampAiOptimizationRequest({
+class FrameWeaveAiOptimizationRequest {
+  FrameWeaveAiOptimizationRequest({
     required this.id,
     required this.annotationId,
     required this.startSeconds,
@@ -524,10 +610,10 @@ class BootcampAiOptimizationRequest {
     Map<String, dynamic>? extra,
   }) : extra = _cloneMap(extra);
 
-  factory BootcampAiOptimizationRequest.fromJson(Object? value) {
+  factory FrameWeaveAiOptimizationRequest.fromJson(Object? value) {
     final map = _asMap(value);
     final region = _asMap(map['region']);
-    return BootcampAiOptimizationRequest(
+    return FrameWeaveAiOptimizationRequest(
         id: _asString(
           map['id'],
           fallback: 'request-${DateTime.now().microsecondsSinceEpoch}',
@@ -572,7 +658,7 @@ class BootcampAiOptimizationRequest {
   final Map<String, dynamic> extra;
   final Map<String, dynamic> regionExtra = {};
 
-  BootcampAiOptimizationRequest copy() => BootcampAiOptimizationRequest(
+  FrameWeaveAiOptimizationRequest copy() => FrameWeaveAiOptimizationRequest(
     id: id,
     annotationId: annotationId,
     startSeconds: startSeconds,
@@ -615,8 +701,8 @@ class BootcampAiOptimizationRequest {
   };
 }
 
-class BootcampTimelineProject {
-  BootcampTimelineProject({
+class FrameWeaveTimelineProject {
+  FrameWeaveTimelineProject({
     required this.durationSeconds,
     required this.canvasWidth,
     required this.canvasHeight,
@@ -624,11 +710,13 @@ class BootcampTimelineProject {
     required this.clips,
     required this.annotations,
     required this.aiRequests,
+    List<FrameWeaveTimelineTrack>? tracks,
     this.selectedAnnotationId,
     Map<String, dynamic>? extra,
-  }) : extra = _cloneMap(extra);
+  }) : _tracks = tracks?.toList(),
+       extra = _cloneMap(extra);
 
-  factory BootcampTimelineProject.empty() => BootcampTimelineProject(
+  factory FrameWeaveTimelineProject.empty() => FrameWeaveTimelineProject(
     durationSeconds: 30,
     canvasWidth: 1920,
     canvasHeight: 1080,
@@ -638,17 +726,23 @@ class BootcampTimelineProject {
     aiRequests: [],
   );
 
-  factory BootcampTimelineProject.fromJson(Object? value) {
+  factory FrameWeaveTimelineProject.fromJson(Object? value) {
     final map = _asMap(value);
+    if (map.containsKey('tracks') && map['tracks'] is! List) {
+      throw const FormatException('时间线图层列表无效');
+    }
+    final tracks = (map['tracks'] as List?)
+        ?.map(FrameWeaveTimelineTrack.fromJson)
+        .toList();
     final clips = _asList(map['clips'])
-        .map(BootcampTimelineClip.fromJson)
+        .map(FrameWeaveTimelineClip.fromJson)
         .toList();
     final annotationData = _asList(map['annotations']);
     final annotations = annotationData
-        .map(BootcampAnnotationRegion.fromJson)
+        .map(FrameWeaveAnnotationRegion.fromJson)
         .toList();
     final aiRequests = _asList(map['aiRequests'])
-        .map(BootcampAiOptimizationRequest.fromJson)
+        .map(FrameWeaveAiOptimizationRequest.fromJson)
         .toList();
     for (final (index, annotation) in annotations.indexed) {
       // Only legacy annotations without this field need a draft suggestion.
@@ -671,11 +765,12 @@ class BootcampTimelineProject {
     for (final clip in clips) {
       clip.normalize(duration);
     }
-    return BootcampTimelineProject(
+    return FrameWeaveTimelineProject(
       durationSeconds: duration,
       canvasWidth: _asInt(map['canvasWidth'], fallback: 1920),
       canvasHeight: _asInt(map['canvasHeight'], fallback: 1080),
       fps: _asDouble(map['fps'], fallback: 30),
+      tracks: tracks,
       clips: clips,
       annotations: annotations,
       aiRequests: aiRequests,
@@ -688,12 +783,13 @@ class BootcampTimelineProject {
         'canvasWidth',
         'canvasHeight',
         'fps',
+        'tracks',
         'clips',
         'annotations',
         'aiRequests',
         'selectedAnnotationId',
       }),
-    );
+    ).._bindTracks();
   }
 
   static const int currentSchemaVersion = 3;
@@ -702,35 +798,126 @@ class BootcampTimelineProject {
   int canvasWidth;
   int canvasHeight;
   double fps;
-  List<BootcampTimelineClip> clips;
-  List<BootcampAnnotationRegion> annotations;
-  List<BootcampAiOptimizationRequest> aiRequests;
+  List<FrameWeaveTimelineClip> clips;
+  List<FrameWeaveAnnotationRegion> annotations;
+  List<FrameWeaveAiOptimizationRequest> aiRequests;
   String? selectedAnnotationId;
   final Map<String, dynamic> extra;
 
-  Iterable<BootcampTimelineClip> get visibleClips =>
-      clips.where((clip) => !clip.hidden);
+  /// UI order, frontmost first. A save or an edit never sorts these rows.
+  List<FrameWeaveTimelineTrack>? _tracks;
+  List<FrameWeaveTimelineTrack> get tracks => _tracks ??= _legacyTracks();
 
-  /// Desktop and FFmpeg paint from bottom to top. Resolve ties by track and
-  /// then by position in the project, without sorting the editable list.
-  Iterable<BootcampTimelineClip> layersWhere(
-    bool Function(BootcampTimelineClip) include,
-  ) {
-    final layers = visibleClips.where(include).indexed.toList()
+  // Old projects interleaved kinds by zIndex. An image below the video and an
+  // image above it must migrate to distinct rows, not one generic image row.
+  List<FrameWeaveTimelineTrack> _legacyTracks() {
+    final levels = <(FrameWeaveTimelineTrackKind, int)>{
+      for (final clip in clips) (clip.trackKind, clip.zIndex),
+    };
+    for (final kind in FrameWeaveTimelineTrackKind.values) {
+      if (!levels.any((level) => level.$1 == kind)) levels.add((kind, 0));
+    }
+    final ordered = levels.toList()
       ..sort((a, b) {
-        final layer = a.$2.zIndex.compareTo(b.$2.zIndex);
-        if (layer != 0) return layer;
-        final track = a.$2.trackKind.index.compareTo(b.$2.trackKind.index);
-        return track != 0 ? track : a.$1.compareTo(b.$1);
+        if (a.$1 != b.$1) {
+          if (a.$1 == FrameWeaveTimelineTrackKind.audio) return 1;
+          if (b.$1 == FrameWeaveTimelineTrackKind.audio) return -1;
+        }
+        final depth = b.$2.compareTo(a.$2);
+        return depth != 0 ? depth : b.$1.index.compareTo(a.$1.index);
       });
-    return layers.map((entry) => entry.$2);
+    final counts = <FrameWeaveTimelineTrackKind, int>{};
+    return ordered.map((level) {
+      final (kind, z) = level;
+      final n = counts[kind] = (counts[kind] ?? 0) + 1;
+      return FrameWeaveTimelineTrack(
+        id: 'track-${kind.name}-$z',
+        kind: kind,
+        label: n == 1 ? kind.label : '${kind.label} $n',
+      );
+    }).toList();
   }
 
-  BootcampTimelineProject copy() => BootcampTimelineProject(
+  FrameWeaveTimelineTrack trackFor(FrameWeaveTimelineClip clip) {
+    final kind = clip.trackKind;
+    final id = clip.trackId ?? 'track-${kind.name}-${clip.zIndex}';
+    final track = tracks.where((item) => item.id == id).firstOrNull;
+    if (track != null && track.kind == kind) return track;
+    if (clip.trackId == null) {
+      final fallback = tracks.where((item) => item.kind == kind).firstOrNull;
+      if (fallback != null) return fallback;
+    }
+    throw FormatException('片段 ${clip.id} 的图层不存在或类型不匹配：$id');
+  }
+
+  void _bindTracks() {
+    final ids = <String>{};
+    for (final track in tracks) {
+      if (track.id.trim().isEmpty || !ids.add(track.id)) {
+        throw FormatException('图层 ID 为空或重复：${track.id}');
+      }
+      track.volume = _volume(track.volume);
+    }
+    for (final clip in clips) {
+      clip.trackId = trackFor(clip).id;
+    }
+    // A partial, explicit stack may omit kinds that have no clips yet.
+    for (final kind in FrameWeaveTimelineTrackKind.values) {
+      if (tracks.any((track) => track.kind == kind)) continue;
+      var n = 0;
+      while (ids.contains('track-${kind.name}-$n')) {
+        n++;
+      }
+      tracks.add(
+        FrameWeaveTimelineTrack(
+          id: 'track-${kind.name}-$n',
+          kind: kind,
+          label: kind.label,
+        ),
+      );
+    }
+  }
+
+  double audioGainFor(FrameWeaveTimelineClip clip) {
+    if (clip.hidden || clip.muted || !clip.trackKind.hasSound) return 0;
+    final track = trackFor(clip);
+    if (track.hidden || track.muted) return 0;
+    return (track.volume * clip.volume).clamp(0.0, 1.0).toDouble();
+  }
+
+  Iterable<FrameWeaveTimelineClip> get visibleClips =>
+      clips.where((clip) => !clip.hidden && !trackFor(clip).hidden);
+
+  /// Both compositors paint back to front. zIndex breaks ties *within* a row;
+  /// it must never override a row the user has explicitly moved.
+  Iterable<FrameWeaveTimelineClip> layersWhere(
+    bool Function(FrameWeaveTimelineClip) include,
+  ) {
+    final order = {
+      for (final (index, track) in tracks.indexed)
+        if (!track.hidden) track.id: index,
+    };
+    final layers = <(int, int, FrameWeaveTimelineClip)>[];
+    for (final (i, clip) in clips.indexed) {
+      if (clip.hidden) continue;
+      final row = order[clip.trackId ?? trackFor(clip).id];
+      if (row != null && include(clip)) layers.add((row, i, clip));
+    }
+    layers.sort((a, b) {
+      final row = b.$1.compareTo(a.$1);
+      if (row != 0) return row;
+      final depth = a.$3.zIndex.compareTo(b.$3.zIndex);
+      return depth != 0 ? depth : a.$2.compareTo(b.$2);
+    });
+    return layers.map((entry) => entry.$3);
+  }
+
+  FrameWeaveTimelineProject copy() => FrameWeaveTimelineProject(
     durationSeconds: durationSeconds,
     canvasWidth: canvasWidth,
     canvasHeight: canvasHeight,
     fps: fps,
+    tracks: _tracks?.map((track) => track.copy()).toList(),
     clips: clips.map((clip) => clip.copy()).toList(),
     annotations: annotations.map((annotation) => annotation.copy()).toList(),
     aiRequests: aiRequests.map((request) => request.copy()).toList(),
@@ -743,6 +930,7 @@ class BootcampTimelineProject {
     canvasWidth = math.max(1, canvasWidth);
     canvasHeight = math.max(1, canvasHeight);
     fps = math.max(1, fps);
+    _bindTracks();
     for (final clip in clips) {
       clip.normalize(durationSeconds);
     }
@@ -777,6 +965,7 @@ class BootcampTimelineProject {
       'canvasWidth': canvasWidth,
       'canvasHeight': canvasHeight,
       'fps': fps,
+      'tracks': tracks.map((track) => track.toJson()).toList(),
       'clips': clips.map((clip) => clip.toJson()).toList(),
       'annotations': annotations
           .map((annotation) => annotation.toJson())
@@ -791,18 +980,18 @@ class BootcampTimelineProject {
 const double _minimumProjectDuration = 0.001;
 const double _minimumClipDuration = 0.1;
 
-BootcampTimelineAssetKind _assetKindFromJson(Object? value) {
+FrameWeaveTimelineAssetKind _assetKindFromJson(Object? value) {
   switch ('$value') {
     case 'video':
-      return BootcampTimelineAssetKind.video;
+      return FrameWeaveTimelineAssetKind.video;
     case 'image':
-      return BootcampTimelineAssetKind.image;
+      return FrameWeaveTimelineAssetKind.image;
     case 'audio':
-      return BootcampTimelineAssetKind.audio;
+      return FrameWeaveTimelineAssetKind.audio;
     case 'subtitle':
-      return BootcampTimelineAssetKind.subtitle;
+      return FrameWeaveTimelineAssetKind.subtitle;
     default:
-      return BootcampTimelineAssetKind.text;
+      return FrameWeaveTimelineAssetKind.text;
   }
 }
 

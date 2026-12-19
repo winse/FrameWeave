@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'course_structure.dart';
 import 'repository.dart';
 import 'timeline_models.dart';
+import 'workspace_store.dart';
 
 part 'render_composition.dart';
 part 'render_files.dart';
@@ -105,7 +106,7 @@ class PreviewRenderService {
     String? outputPath,
     bool includeAnnotations = false,
     bool burnSubtitles = false,
-    BootcampTimelineProject? timeline,
+    FrameWeaveTimelineProject? timeline,
   }) async {
     // Capture the editor state before the first await, including review drafts
     // that have never been applied to lesson.timeline.
@@ -218,7 +219,7 @@ class PreviewRenderService {
   Future<void> _run(
     _RenderJob job,
     RandomAccessFile owner,
-    BootcampTimelineProject project,
+    FrameWeaveTimelineProject project,
     List<StudioSubtitleCue> cues,
   ) async {
     final task = job.task

@@ -10,8 +10,34 @@ typedef _Json = Map<String, dynamic>;
 typedef _Reply = ({bool isError, _Json data});
 
 void main() {
+  test(
+    'old MCP configuration still resolves the old workspace variable and tools',
+    () async {
+      final root = await Directory.systemTemp.createTemp('frameweave-legacy-');
+      addTearDown(() => root.delete(recursive: true));
+      await File(p.join(root.path, 'manifest.json'))
+          .writeAsString('{"lessons":[{"number":1,"slug":"legacy"}]}');
+      final client = await _StdioClient.start(
+        _dartExecutable(),
+        root,
+        useFlag: false,
+        legacy: true,
+      );
+      final result = await client.call('get_course_timeline', 'legacy');
+      expect(result.isError, isFalse, reason: '${result.data}');
+      expect(
+        result.data['lesson']['metadata_path'],
+        p.join(root.path, 'video-studio', 'metadata', '01-legacy.json'),
+      );
+      expect(
+        result.data['editing_guidance']['clip_trim'],
+        contains('bootcamp_trim_clip'),
+      );
+    },
+  );
+
   test('independent MCP processes serialize first writes and existing-file edits', () async {
-    final root = await Directory.systemTemp.createTemp('bvs stdio-');
+    final root = await Directory.systemTemp.createTemp('frameweave-stdio-');
     addTearDown(() => root.delete(recursive: true));
     await File(p.join(root.path, 'manifest.json')).writeAsString(
       '{"lessons":[{"number":1,"slug":"new"},{"number":2,"slug":"existing"}]}',
@@ -120,7 +146,7 @@ String _dartExecutable() {
 }
 
 class _StdioClient {
-  _StdioClient(this.process)
+  _StdioClient(this.process, this.legacy)
     : _lines = StreamIterator(
         process.stdout.transform(utf8.decoder).transform(const LineSplitter()),
       ),
@@ -129,6 +155,7 @@ class _StdioClient {
           .join();
 
   final Process process;
+  final bool legacy;
   final StreamIterator<String> _lines;
   final Future<String> _stderr;
   int _id = 0;
@@ -137,22 +164,33 @@ class _StdioClient {
     String dart,
     Directory root, {
     required bool useFlag,
+    bool legacy = false,
   }) async {
     final process = await Process.start(
       dart,
       [
-        p.absolute('bin', 'bootcamp_video_studio_mcp.dart'),
+        p.absolute(
+          'bin',
+          legacy
+              ? 'bootcamp_video_studio_mcp.dart'
+              : 'frameweave_studio_mcp.dart',
+        ),
         if (useFlag) '--root=${root.path}',
       ],
       workingDirectory: root.path,
       // A conflicting, isolated fallback proves --root wins over the environment.
       environment: {
-        'BOOTCAMP_VIDEO_ROOT': useFlag
+        'BOOTCAMP_VIDEO_ROOT': legacy
+            ? root.path
+            : p.join(root.path, 'unused-legacy'),
+        'FRAMEWEAVE_ROOT': legacy
+            ? ' '
+            : useFlag
             ? p.join(root.path, 'unused')
             : root.path,
       },
     );
-    final client = _StdioClient(process);
+    final client = _StdioClient(process, legacy);
     addTearDown(client.close);
     return client;
   }
@@ -169,7 +207,7 @@ class _StdioClient {
       'id': id,
       'method': 'tools/call',
       'params': {
-        'name': 'bootcamp_$tool',
+        'name': legacy ? 'bootcamp_$tool' : 'frameweave_$tool',
         'arguments': {'lesson': lesson, ...args},
       },
     });

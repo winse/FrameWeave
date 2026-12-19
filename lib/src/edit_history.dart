@@ -1,6 +1,6 @@
 import 'timeline_models.dart';
 
-typedef _Checkpoint = ({String label, BootcampTimelineProject project});
+typedef _Checkpoint = ({String label, FrameWeaveTimelineProject project});
 
 /// One checkpoint per completed command (not per pointer event). History belongs
 /// to the lesson so changing views or courses doesn't lose undo/redo.
@@ -13,20 +13,20 @@ class TimelineHistory {
   String? get undoLabel => _past.lastOrNull?.label;
   String? get redoLabel => _future.lastOrNull?.label;
 
-  void record(String label, BootcampTimelineProject before) {
+  void record(String label, FrameWeaveTimelineProject before) {
     _past.add((label: label, project: before));
     if (_past.length > limit) _past.removeAt(0);
     _future.clear();
   }
 
-  BootcampTimelineProject? undo(BootcampTimelineProject current) =>
+  FrameWeaveTimelineProject? undo(FrameWeaveTimelineProject current) =>
       _restore(current, _past, _future);
 
-  BootcampTimelineProject? redo(BootcampTimelineProject current) =>
+  FrameWeaveTimelineProject? redo(FrameWeaveTimelineProject current) =>
       _restore(current, _future, _past);
 
-  BootcampTimelineProject? _restore(
-    BootcampTimelineProject current,
+  FrameWeaveTimelineProject? _restore(
+    FrameWeaveTimelineProject current,
     List<_Checkpoint> from,
     List<_Checkpoint> to,
   ) {

@@ -11,7 +11,7 @@ import 'workspace_store.dart';
 
 const _receiptKey = 'studioOperationReceipts';
 
-Map<String, dynamic> _receipts(BootcampTimelineProject project) =>
+Map<String, dynamic> _receipts(FrameWeaveTimelineProject project) =>
     Map<String, dynamic>.from(project.extra[_receiptKey] as Map? ?? const {});
 
 Object? _ordered(Object? value) {
@@ -87,7 +87,7 @@ class EditPlan {
               .firstWhere(
                 (asset) =>
                     asset.id == id &&
-                    asset.kind == BootcampTimelineAssetKind.image &&
+                    asset.kind == FrameWeaveTimelineAssetKind.image &&
                     asset.exists,
                 orElse: () => throw StateError('Image asset not found: $id'),
               )
@@ -131,8 +131,8 @@ class EditPlan {
     return plan;
   }
 
-  BootcampTimelineProject get candidate =>
-      BootcampTimelineProject.fromJson(_candidate)..normalize();
+  FrameWeaveTimelineProject get candidate =>
+      FrameWeaveTimelineProject.fromJson(_candidate)..normalize();
   Map<String, dynamic> diff(StudioLesson current) =>
       TimelineChangeSummary.compare(current.timeline.toJson(), _candidate);
 

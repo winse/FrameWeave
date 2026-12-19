@@ -2,11 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:bootcamp_video_studio/src/course_content.dart';
-import 'package:bootcamp_video_studio/src/course_structure.dart';
-import 'package:bootcamp_video_studio/src/media_probe.dart';
-import 'package:bootcamp_video_studio/src/repository.dart';
-import 'package:bootcamp_video_studio/src/timeline_models.dart';
+import 'package:frameweave_studio/src/course_content.dart';
+import 'package:frameweave_studio/src/course_structure.dart';
+import 'package:frameweave_studio/src/media_probe.dart';
+import 'package:frameweave_studio/src/repository.dart';
+import 'package:frameweave_studio/src/timeline_models.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -15,7 +15,7 @@ void main() {
   late CourseTranscriptIndex index;
 
   setUp(() async {
-    root = await Directory.systemTemp.createTemp('bootcamp-media-index-');
+    root = await Directory.systemTemp.createTemp('frameweave-media-index-');
     index = CourseTranscriptIndex(root.path);
   });
   tearDown(() => root.delete(recursive: true));
@@ -32,7 +32,7 @@ void main() {
     title: slug,
     videoPath: '',
     audioPath: '',
-    timeline: BootcampTimelineProject.empty(),
+    timeline: FrameWeaveTimelineProject.empty(),
     assets: const [],
     metadataPath: p.join(root.path, 'video-studio', 'metadata', '$slug.json'),
     metadataExtras: {},

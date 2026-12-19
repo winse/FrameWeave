@@ -18,11 +18,11 @@ class ClipDrag {
             clip.id: clip.copy(),
       };
 
-  final BootcampTimelineProject project;
+  final FrameWeaveTimelineProject project;
   final String anchor;
   final ClipHandle handle;
-  final Map<String, BootcampTimelineClip> _original;
-  final Map<String, BootcampTimelineClip> preview = {};
+  final Map<String, FrameWeaveTimelineClip> _original;
+  final Map<String, FrameWeaveTimelineClip> preview = {};
 
   void update(
     double delta, {
@@ -79,7 +79,7 @@ class ClipDrag {
     }
   }
 
-  BootcampTimelineProject? commit() {
+  FrameWeaveTimelineProject? commit() {
     if (!preview.values.any((next) {
       final old = _original[next.id]!;
       return (next.startSeconds - old.startSeconds).abs() > 1e-8 ||

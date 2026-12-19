@@ -1,4 +1,4 @@
-# Bootcamp Video Studio｜十项优化执行计划
+# FrameWeave Studio｜十项优化执行计划
 
 日期：2026-12-19　对象：Flutter Windows 桌面端、纯 Dart MCP stdio、课程工作区。与 `course-time-workbench-plan.md` 并行：原计划描述目标界面，本计划按本次实测问题确定开发依赖、变更边界和验收用例。编号沿用检查报告，不按章节号直接施工。
 
@@ -40,7 +40,7 @@
 
 ### B1 · #9 P1 统一命令和历史
 
-1. 修复 `BootcampTimelineProject.copy()` 中把请求对象当 JSON 的错误。快照深拷贝，保留扩展字段、关联、选择、源入出点和显示状态。
+1. 修复 `FrameWeaveTimelineProject.copy()` 中把请求对象当 JSON 的错误。快照深拷贝，保留扩展字段、关联、选择、源入出点和显示状态。
 2. 核心编辑放入纯 Dart 操作层，共用裁剪、创建、更新、删除、去重和校验。定义删除标注时关联请求的唯一处理方式，不删除无关请求。锁定片段禁止编辑，隐藏片段不参与播放和渲染。
 3. 每课有限长度的撤销/重做历史；一次手势只记录一次，取消手势恢复起点，不移动不写历史。新编辑清空重做，重载清空旧历史；桌面按钮和快捷键均可操作。批计划作为单步事务。
 4. 验收：完整快照往返，修改副本不污染原件；拖动、裁剪、添加、删除、恢复 AI 请求的 undo/redo 测试；失败的批操作不改变当前编辑会话。
@@ -102,7 +102,7 @@
 经独立审阅与实现接口核对，采纳以下五项修订，优先于上面的初稿：
 
 1. 将 B1.1 无损快照前移至 A1 第一项。保存前先冻结，再等待锁，仅在副本上规范化；验证提交期间新编辑仍为脏状态。
-2. 桌面与 MCP 的写入回归分别用 `BOOTCAMP_VIDEO_ROOT`、`--root` 指向同一临时工作区。正常历史可作为草稿，损坏原件不原地修复，只在独立副本恢复。
+2. 桌面与 MCP 的写入回归分别用 `FRAMEWEAVE_ROOT`、`--root` 指向同一临时工作区。正常历史可作为草稿，损坏原件不原地修复，只在独立副本恢复。
 3. 明确 MCP 三态：预演不改会话；`dry_run=false, save=false` 只改会话；显式提交才写正式文件。送审单独 opt-in，跨进程保存候选。桌面本地有未保存编辑或磁盘不匹配时，不能用送审结果覆盖本地编辑。
 4. 删除标注默认保留既有请求快照，只有显式级联才删除其关联请求。仓库不自动清理请求。覆盖删除、撤销和重载。
 5. 渲染任务需要所有者存活判断，不能由另一进程启动时误判失败。分别验证双实例、遗留失联任务、缺视频失败和真实合成成功。
@@ -150,7 +150,7 @@
 | `dart format --output=none --set-exit-if-changed lib bin test` | 46 个文件，0 个需要格式化 |
 | `dart analyze` | `No issues found!` |
 | `flutter test --no-pub --reporter expanded` | 14 个测试文件，原 35 项 + 新增 78 项。最终连续两轮 `+113: All tests passed!`（25 秒、24 秒），无跳过。含真实 FFmpeg 解码像素及音频、双进程 stdio 和工作区组件测试。 |
-| `flutter build windows --debug --no-pub` | 成功，最终构建耗时 21.4 秒，程序为 `build/windows/x64/runner/Debug/bootcamp_video_studio.exe`。实际启动、渲染、播放和关闭已验证。 |
+| `flutter build windows --debug --no-pub` | 成功，最终构建耗时 21.4 秒，程序位于 `build/windows/x64/runner/Debug/`。实际启动、渲染、播放和关闭已验证。 |
 | 原课程只读复查 | 69 课，0 个读取错误。67 课时长未知，不再按 30 秒填充；已知时长合计 423.4 秒，原错误累计 2455.4 秒。第 8 课为 8 秒、2560×1396、30 fps，源出点 8 秒。首课 415.4 秒、10 场景、117 条字幕，场景 07 为 264.163220–315.933533 秒。字幕和课程结构缓存复用，桌面与 MCP 首条字幕及起点一致。 |
 | `sha256sum -c` 对照实施前记录 | 自带工作区 `manifest.json`、`video-studio/index.json` 与 `video-studio/metadata/01-palantir-company-overview.json` 均为 `OK`。所有写入性实测均在独立临时工作区。 |
 

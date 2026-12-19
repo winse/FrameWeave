@@ -4,15 +4,15 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
-import 'package:bootcamp_video_studio/src/repository.dart';
-import 'package:bootcamp_video_studio/src/timeline_models.dart';
+import 'package:frameweave_studio/src/repository.dart';
+import 'package:frameweave_studio/src/timeline_models.dart';
 
 void main() {
   late Directory root;
   late StudioRepository repository;
 
   setUp(() async {
-    root = await Directory.systemTemp.createTemp('bootcamp-video-studio-');
+    root = await Directory.systemTemp.createTemp('frameweave-studio-');
     repository = StudioRepository(root.path);
     await _writeFixture(root);
   });
@@ -27,8 +27,8 @@ void main() {
     final annotation = lesson.timeline.annotations.single;
     final request = lesson.timeline.aiRequests.single;
 
-    expect(clip.kind, BootcampTimelineAssetKind.image);
-    expect(clip.trackKind, BootcampTimelineTrackKind.image);
+    expect(clip.kind, FrameWeaveTimelineAssetKind.image);
+    expect(clip.trackKind, FrameWeaveTimelineTrackKind.image);
     expect(lesson.timeline.selectedAnnotationId, annotation.id);
     expect(lesson.metadataExtras['futureMetadataField'], {'keep': true});
 
@@ -124,7 +124,7 @@ void main() {
     expect(freshLesson.timeline.selectedAnnotationId, annotation.id);
     expect(
       freshLesson.timeline.clips.single.kind,
-      BootcampTimelineAssetKind.image,
+      FrameWeaveTimelineAssetKind.image,
     );
     expect(freshLesson.timeline.clips.single.sourceOutSeconds, 5);
     expect(freshLesson.timeline.annotations.single.label, '高亮按钮');
@@ -169,12 +169,12 @@ void main() {
     () async {
       final lesson = (await repository.loadLessons()).single;
       final imageAsset = lesson.assets.firstWhere(
-        (asset) => asset.kind == BootcampTimelineAssetKind.image,
+        (asset) => asset.kind == FrameWeaveTimelineAssetKind.image,
       );
       expect(imageAsset.exists, isTrue);
 
       lesson.timeline.clips.clear();
-      final imageClip = BootcampTimelineClip(
+      final imageClip = FrameWeaveTimelineClip(
         id: 'added-image-clip',
         assetId: imageAsset.id,
         label: imageAsset.label,
@@ -198,8 +198,8 @@ void main() {
       expect(reloaded.timeline.clips, hasLength(1));
       final savedClip = reloaded.timeline.clips.single;
       expect(savedClip.assetId, imageAsset.id);
-      expect(savedClip.kind, BootcampTimelineAssetKind.image);
-      expect(savedClip.trackKind, BootcampTimelineTrackKind.image);
+      expect(savedClip.kind, FrameWeaveTimelineAssetKind.image);
+      expect(savedClip.trackKind, FrameWeaveTimelineTrackKind.image);
       expect(savedClip.path, imageAsset.path);
       expect(savedClip.startSeconds, 2);
       expect(savedClip.durationSeconds, 6);
@@ -211,8 +211,8 @@ void main() {
 
       final freshLesson = (await repository.loadLessons()).single;
       final freshClip = freshLesson.timeline.clips.single;
-      expect(freshClip.kind, BootcampTimelineAssetKind.image);
-      expect(freshClip.trackKind, BootcampTimelineTrackKind.image);
+      expect(freshClip.kind, FrameWeaveTimelineAssetKind.image);
+      expect(freshClip.trackKind, FrameWeaveTimelineTrackKind.image);
       expect(freshClip.path, imageAsset.path);
       expect(freshLesson.dirty, isFalse);
     },

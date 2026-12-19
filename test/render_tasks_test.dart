@@ -1,16 +1,20 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' show nullptr;
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:bootcamp_video_studio/src/course_structure.dart';
-import 'package:bootcamp_video_studio/src/render_tasks.dart';
-import 'package:bootcamp_video_studio/src/repository.dart';
-import 'package:bootcamp_video_studio/src/timeline_models.dart';
+import 'package:frameweave_studio/src/course_structure.dart';
+import 'package:frameweave_studio/src/render_tasks.dart';
+import 'package:frameweave_studio/src/repository.dart';
+import 'package:frameweave_studio/src/timeline_models.dart';
+import 'package:ffi/ffi.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:win32/win32.dart' as win32;
 
-typedef _Kind = BootcampTimelineAssetKind;
+typedef _Kind = FrameWeaveTimelineAssetKind;
 const _width = 160;
 const _height = 96;
 
@@ -35,7 +39,7 @@ void main() {
       metadataPath: p.join(root.path, 'lesson.json'),
       metadataExtras: {},
       assets: [],
-      timeline: BootcampTimelineProject.empty()
+      timeline: FrameWeaveTimelineProject.empty()
         ..canvasWidth = _width
         ..canvasHeight = _height
         ..durationSeconds = 5
@@ -97,6 +101,61 @@ void main() {
       expect(target.listSync(), isEmpty);
     },
   );
+
+  if (Platform.isWindows) {
+    test(
+      'a Windows status reader delays replacement without losing the record',
+      () async {
+        records.createSync(recursive: true);
+        final file = File(p.join(records.path, 'busy.json'));
+        const original = '{"id":"busy","lesson":"demo","status":"running"}';
+        // Allow concurrent reads but deny replacement, just like a polling client.
+        int openReader() => using(
+          (arena) => win32.CreateFile(
+            file.path.toNativeUtf16(allocator: arena),
+            win32.GENERIC_READ,
+            win32.FILE_SHARE_READ | win32.FILE_SHARE_WRITE,
+            nullptr,
+            win32.OPEN_EXISTING,
+            win32.FILE_ATTRIBUTE_NORMAL,
+            0,
+          ),
+        );
+
+        file.writeAsStringSync(original);
+        final reader = openReader();
+        expect(reader, isNot(win32.INVALID_HANDLE_VALUE));
+        final release = Timer(
+          const Duration(milliseconds: 45),
+          () => win32.CloseHandle(reader),
+        );
+        try {
+          final recovered = await service.task('busy');
+          expect(recovered?.error, contains('MCP server restarted'));
+          expect(jsonDecode(file.readAsStringSync())['status'], 'failed');
+        } finally {
+          if (release.isActive) {
+            release.cancel();
+            win32.CloseHandle(reader);
+          }
+        }
+
+        file.writeAsStringSync(original);
+        final held = openReader();
+        expect(held, isNot(win32.INVALID_HANDLE_VALUE));
+        try {
+          await expectLater(
+            service.task('busy'),
+            throwsA(isA<FileSystemException>()),
+          );
+          expect(file.readAsStringSync(), original);
+          expect(records.listSync().map((e) => e.path), [file.path]);
+        } finally {
+          win32.CloseHandle(held);
+        }
+      },
+    );
+  }
 
   test(
     'only lost owners fail on reload, including legacy running records',
@@ -391,7 +450,7 @@ void main() {
             ),
           ];
           lesson.timeline.annotations.add(
-            BootcampAnnotationRegion(
+            FrameWeaveAnnotationRegion(
               id: 'region',
               startSeconds: 1.3,
               endSeconds: 1.7,
@@ -504,12 +563,12 @@ void main() {
   );
 }
 
-BootcampTimelineClip _clip(
+FrameWeaveTimelineClip _clip(
   _Kind kind,
   String path, {
   double start = 0,
   double duration = 3,
-}) => BootcampTimelineClip(
+}) => FrameWeaveTimelineClip(
   id: kind.name,
   assetId: 'asset-${kind.name}',
   label: kind.name,

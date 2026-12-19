@@ -4,17 +4,17 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
-import 'package:bootcamp_video_studio/src/mcp_server.dart';
-import 'package:bootcamp_video_studio/src/repository.dart';
+import 'package:frameweave_studio/src/mcp_server.dart';
+import 'package:frameweave_studio/src/repository.dart';
 
 void main() {
   late Directory root;
-  late BootcampMcpServer server;
+  late FrameWeaveMcpServer server;
 
   setUp(() async {
-    root = await Directory.systemTemp.createTemp('bootcamp-mcp-');
+    root = await Directory.systemTemp.createTemp('frameweave-mcp-');
     await _writeFixture(root);
-    server = BootcampMcpServer(StudioRepository(root.path));
+    server = FrameWeaveMcpServer(StudioRepository(root.path));
   });
 
   tearDown(() async {
@@ -32,7 +32,10 @@ void main() {
       });
       expect(initialize?['result'], isA<Map>());
       final result = Map<String, dynamic>.from(initialize!['result'] as Map);
-      expect(result['protocolVersion'], BootcampMcpServer.protocolVersion);
+      expect(result['protocolVersion'], FrameWeaveMcpServer.protocolVersion);
+      expect(result['serverInfo']['name'], 'frameweave-studio');
+      expect(result['serverInfo']['title'], 'FrameWeave Studio');
+      expect(result['instructions'], contains('frameweave_apply_edit_plan'));
       expect(result['capabilities'], containsPair('tools', isA<Map>()));
 
       final toolsResponse = await server.handleRequest({
@@ -50,12 +53,74 @@ void main() {
       expect(
         tools,
         containsAll([
-          'bootcamp_get_course_timeline',
-          'bootcamp_apply_edit_plan',
-          'bootcamp_trim_clip',
-          'bootcamp_create_annotation',
-          'bootcamp_create_ai_request',
+          'frameweave_get_course_timeline',
+          'frameweave_apply_edit_plan',
+          'frameweave_trim_clip',
+          'frameweave_create_annotation',
+          'frameweave_create_ai_request',
         ]),
+      );
+    },
+  );
+
+  test(
+    'legacy and current MCP tools share schemas and editing sessions',
+    () async {
+      final legacy = FrameWeaveMcpServer(
+        StudioRepository(root.path),
+        legacyToolNames: true,
+      );
+      Future<Map<String, dynamic>> schemas(
+        FrameWeaveMcpServer instance,
+        String prefix,
+      ) async {
+        final reply = await instance.handleRequest({
+          'id': 1,
+          'method': 'tools/list',
+        });
+        final tools = reply!['result']['tools'] as List;
+        expect(tools, hasLength(20));
+        for (final tool in tools) {
+          expect(tool['name'], startsWith(prefix));
+        }
+        return {
+          for (final t in tools)
+            (t['name'] as String).substring(prefix.length): t['inputSchema'],
+        };
+      }
+
+      expect(
+        await schemas(legacy, 'bootcamp_'),
+        await schemas(server, 'frameweave_'),
+      );
+      final oldHelp = await legacy.handleRequest({
+        'id': 2,
+        'method': 'initialize',
+      });
+      expect(
+        oldHelp!['result']['instructions'],
+        contains('bootcamp_apply_edit_plan'),
+      );
+      final arguments = {
+        'lesson': 1,
+        'annotation_id': 'compat',
+        'label': 'compat',
+        'start_seconds': 0,
+        'end_seconds': 1,
+        'x': 0.1,
+        'y': 0.2,
+        'width': 0.3,
+        'height': 0.4,
+      };
+      await _callTool(server, 'bootcamp_create_annotation', arguments);
+      final timeline = await _callTool(
+        server,
+        'frameweave_get_course_timeline',
+        {'lesson': 1},
+      );
+      expect(
+        timeline['timeline']['annotations'],
+        contains(containsPair('id', 'compat')),
       );
     },
   );
@@ -70,12 +135,12 @@ void main() {
     final result = Map<String, dynamic>.from(response!['result'] as Map);
     expect(
       result['supportedVersions'],
-      contains(BootcampMcpServer.modernProtocolVersion),
+      contains(FrameWeaveMcpServer.modernProtocolVersion),
     );
     expect(result['resultType'], 'complete');
     expect(
       result['_meta']['io.modelcontextprotocol/serverInfo']['name'],
-      'bootcamp-video-studio',
+      'frameweave-studio',
     );
   });
 
@@ -84,14 +149,17 @@ void main() {
       'jsonrpc': '2.0',
       'id': 'initialize-modern',
       'method': 'initialize',
-      'params': {'protocolVersion': BootcampMcpServer.modernProtocolVersion},
+      'params': {'protocolVersion': FrameWeaveMcpServer.modernProtocolVersion},
     });
     final result = Map<String, dynamic>.from(response!['result'] as Map);
-    expect(result['protocolVersion'], BootcampMcpServer.modernProtocolVersion);
+    expect(
+      result['protocolVersion'],
+      FrameWeaveMcpServer.modernProtocolVersion,
+    );
   });
 
   test('AI can preview an edit plan before committing it', () async {
-    final preview = await _callTool(server, 'bootcamp_apply_edit_plan', {
+    final preview = await _callTool(server, 'frameweave_apply_edit_plan', {
       'lesson': 1,
       'operations': [
         {
@@ -112,7 +180,7 @@ void main() {
     expect(originalClip['startSeconds'], 0);
     expect(originalClip['durationSeconds'], 10);
 
-    final commit = await _callTool(server, 'bootcamp_apply_edit_plan', {
+    final commit = await _callTool(server, 'frameweave_apply_edit_plan', {
       'lesson': 'demo',
       'operations': [
         {
@@ -138,14 +206,14 @@ void main() {
   test(
     'AI can add an image, annotate it and create an optimization request',
     () async {
-      final assets = await _callTool(server, 'bootcamp_find_assets', {
+      final assets = await _callTool(server, 'frameweave_find_assets', {
         'lesson': 1,
         'kind': 'image',
       });
       expect(assets['assets'], hasLength(1));
       expect(assets['assets'].single['id'], 'image-2');
 
-      final plan = await _callTool(server, 'bootcamp_apply_edit_plan', {
+      final plan = await _callTool(server, 'frameweave_apply_edit_plan', {
         'lesson': 1,
         'operations': [
           {
@@ -197,7 +265,7 @@ void main() {
   test(
     'AI can search subtitles and locate a natural-language course moment',
     () async {
-      final search = await _callTool(server, 'bootcamp_search_transcript', {
+      final search = await _callTool(server, 'frameweave_search_transcript', {
         'lesson': 1,
         'query': 'button',
       });
@@ -208,7 +276,7 @@ void main() {
 
       final location = await _callTool(
         server,
-        'bootcamp_locate_course_content',
+        'frameweave_locate_course_content',
         {'lesson': 'demo', 'query': 'open button save'},
       );
       expect(location['confidence'], 'heuristic');
@@ -221,7 +289,7 @@ void main() {
   test(
     'falls back to token overlap for multi-word transcript searches',
     () async {
-      final search = await _callTool(server, 'bootcamp_search_transcript', {
+      final search = await _callTool(server, 'frameweave_search_transcript', {
         'lesson': 1,
         'query': 'Open button',
       });
@@ -251,7 +319,7 @@ void main() {
       }),
     );
 
-    final tasks = await _callTool(server, 'bootcamp_list_render_tasks', {});
+    final tasks = await _callTool(server, 'frameweave_list_render_tasks', {});
     expect(tasks['tasks'], hasLength(1));
     expect(tasks['tasks'].single['id'], 'preview-persisted');
     expect(tasks['tasks'].single['status'], 'failed');
@@ -261,13 +329,15 @@ void main() {
   test(
     'AI can inspect change summaries and preview render task status',
     () async {
-      final baseline = await _callTool(server, 'bootcamp_get_change_summary', {
-        'lesson': 1,
-      });
+      final baseline = await _callTool(
+        server,
+        'frameweave_get_change_summary',
+        {'lesson': 1},
+      );
       expect(baseline['baseline_available'], isTrue);
       expect(baseline['change_count'], 0);
 
-      await _callTool(server, 'bootcamp_apply_edit_plan', {
+      await _callTool(server, 'frameweave_apply_edit_plan', {
         'lesson': 1,
         'operations': [
           {
@@ -280,17 +350,17 @@ void main() {
         'dry_run': false,
         'save': false,
       });
-      final changed = await _callTool(server, 'bootcamp_get_change_summary', {
+      final changed = await _callTool(server, 'frameweave_get_change_summary', {
         'lesson': 1,
       });
       expect(changed['change_count'], greaterThan(0));
       expect(changed['headline'], contains('项'));
 
-      final render = await _callTool(server, 'bootcamp_start_preview_render', {
-        'lesson': 1,
-        'start_seconds': 0,
-        'end_seconds': 2,
-      });
+      final render = await _callTool(
+        server,
+        'frameweave_start_preview_render',
+        {'lesson': 1, 'start_seconds': 0, 'end_seconds': 2},
+      );
       final taskId = render['task']['id'] as String;
       // This fixture intentionally has no demo.mp4; never accept a successful
       // preview of a different source or an unfinished task here.
@@ -298,7 +368,7 @@ void main() {
       late Map<String, dynamic> task;
       do {
         await Future<void>.delayed(const Duration(milliseconds: 50));
-        task = await _callTool(server, 'bootcamp_get_render_task', {
+        task = await _callTool(server, 'frameweave_get_render_task', {
           'task_id': taskId,
         });
       } while (const {'queued', 'running'}.contains(task['task']['status']) &&
@@ -310,7 +380,7 @@ void main() {
 }
 
 Future<Map<String, dynamic>> _callTool(
-  BootcampMcpServer server,
+  FrameWeaveMcpServer server,
   String name,
   Map<String, dynamic> arguments,
 ) async {

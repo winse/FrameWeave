@@ -2,7 +2,7 @@ part of 'timeline_editor.dart';
 
 extension _AnnotationEditor on _TimelineEditorState {
   void _syncAnnotationFields(
-    BootcampAnnotationRegion annotation, {
+    FrameWeaveAnnotationRegion annotation, {
     bool syncInstruction = true,
   }) {
     _annotationError = null;
@@ -20,7 +20,7 @@ extension _AnnotationEditor on _TimelineEditorState {
     }
   }
 
-  String _instructionFor(BootcampAnnotationRegion annotation) {
+  String _instructionFor(FrameWeaveAnnotationRegion annotation) {
     if (annotation.aiInstruction.trim().isNotEmpty) {
       return annotation.aiInstruction;
     }
@@ -33,18 +33,24 @@ extension _AnnotationEditor on _TimelineEditorState {
     return annotation.note;
   }
 
-  void _selectAnnotation(BootcampAnnotationRegion annotation) {
+  void _selectAnnotation(FrameWeaveAnnotationRegion annotation) {
+    if (_layout.inspectorTab == InspectorTab.assets) {
+      _layout.selectTab(InspectorTab.properties);
+    }
+    _showInspectorTop();
     _redraw(() {
+      _collapsed.remove('annotation');
       _selectedAnnotation = annotation;
+      _selectedTrackId = null;
       _selectedIds.clear();
       _syncAnnotationFields(annotation);
     });
   }
 
-  bool _isAnnotationVisible(BootcampAnnotationRegion annotation) =>
+  bool _isAnnotationVisible(FrameWeaveAnnotationRegion annotation) =>
       annotation.isVisibleAt(_playhead);
 
-  Rect _annotationRect(BootcampAnnotationRegion annotation, Size size) {
+  Rect _annotationRect(FrameWeaveAnnotationRegion annotation, Size size) {
     final frame = annotation == _selectedAnnotation
         ? _draggedAnnotation ?? annotation
         : annotation;
@@ -57,7 +63,7 @@ extension _AnnotationEditor on _TimelineEditorState {
   }
 
   void _beginAnnotationPointerGesture(
-    BootcampAnnotationRegion annotation,
+    FrameWeaveAnnotationRegion annotation,
     PointerDownEvent event,
     Size canvasSize,
   ) {
@@ -168,7 +174,7 @@ extension _AnnotationEditor on _TimelineEditorState {
       math.max(draft.left, draft.right).clamp(0, 1).toDouble(),
       math.max(draft.top, draft.bottom).clamp(0, 1).toDouble(),
     );
-    final annotation = BootcampAnnotationRegion(
+    final annotation = FrameWeaveAnnotationRegion(
       id: 'annotation-${DateTime.now().microsecondsSinceEpoch}',
       startSeconds: _playhead,
       endSeconds: math.min(project.durationSeconds, _playhead + 5),
@@ -201,8 +207,8 @@ extension _AnnotationEditor on _TimelineEditorState {
     });
   }
 
-  BootcampAnnotationRegion _annotationFromFields(
-    BootcampAnnotationRegion original,
+  FrameWeaveAnnotationRegion _annotationFromFields(
+    FrameWeaveAnnotationRegion original,
   ) {
     double number(TextEditingController controller, String label) {
       final value = double.tryParse(controller.text);
@@ -243,15 +249,23 @@ extension _AnnotationEditor on _TimelineEditorState {
     _redraw(() {});
   }
 
+  void _showAnnotationError(String message) {
+    _redraw(() => _annotationError = message);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final anchor = _annotationErrorAnchor.currentContext;
+      if (anchor != null) Scrollable.ensureVisible(anchor, alignment: .32);
+    });
+  }
+
   void _applyAnnotation({bool request = false}) {
     final annotation = _selectedAnnotation;
     if (annotation == null) return;
     if (widget.lesson.readOnly) {
-      _redraw(() => _annotationError = '课程只读，不能修改标注。');
+      _showAnnotationError('课程只读，不能修改标注。');
       return;
     }
-    final BootcampAnnotationRegion draft;
-    final BootcampTimelineProject before;
+    final FrameWeaveAnnotationRegion draft;
+    final FrameWeaveTimelineProject before;
     try {
       draft = _annotationFromFields(annotation);
       before = project.copy();
@@ -266,10 +280,10 @@ extension _AnnotationEditor on _TimelineEditorState {
         );
       }
     } on FormatException catch (error) {
-      _redraw(() => _annotationError = error.message);
+      _showAnnotationError(error.message);
       return;
     } on ArgumentError catch (error) {
-      _redraw(() => _annotationError = '${error.message}');
+      _showAnnotationError('${error.message}');
       return;
     }
     annotation
