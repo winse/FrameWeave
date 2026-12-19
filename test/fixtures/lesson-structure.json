@@ -1,0 +1,29 @@
+{
+  "scriptParts": [
+    {"id":"part-01","number":1,"sceneIds":["scene-01","scene-02"]},
+    {"id":"part-02","number":2,"sceneIds":["scene-03","scene-04","scene-05"]},
+    {"id":"part-03","number":3,"sceneIds":["scene-06","scene-07","scene-08"]},
+    {"id":"part-04","number":4,"sceneIds":["scene-09","scene-10"]}
+  ],
+  "scriptScenes": [
+    {"id":"scene-01","number":1,"durationTargetSeconds":40},
+    {"id":"scene-02","number":2,"durationTargetSeconds":40},
+    {"id":"scene-03","number":3,"durationTargetSeconds":40},
+    {"id":"scene-04","number":4,"durationTargetSeconds":40},
+    {"id":"scene-05","number":5,"durationTargetSeconds":40},
+    {"id":"scene-06","number":6,"durationTargetSeconds":64.163220},
+    {"id":"scene-07","number":7,"title":"Foundry timing fixture","durationTargetSeconds":50},
+    {"id":"scene-08","number":8,"durationTargetSeconds":30},
+    {"id":"scene-09","number":9,"durationTargetSeconds":30},
+    {"id":"scene-10","number":10,"durationTargetSeconds":39.466467}
+  ],
+  "alignmentReview": {
+    "scenes": [
+      {"sceneId":"scene-07","startSeconds":264.163220,"endSeconds":315.933533},
+      {"sceneId":"scene-08","startSeconds":315.933533,"endSeconds":345.933533}
+    ]
+  },
+  "reviewIssues": [
+    {"id":"timing-01","sceneId":"scene-07","title":"Check cut","startSeconds":280,"endSeconds":281}
+  ]
+}

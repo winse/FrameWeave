@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "bootcamp-video-studio": {
+      "command": "dart",
+      "args": [
+        "run",
+        "bin/bootcamp_video_studio_mcp.dart"
+      ],
+      "cwd": "F:\\foundry\\bootcamp-video-studio"
+    }
+  }
+}
