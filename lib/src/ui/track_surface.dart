@@ -116,7 +116,10 @@ extension _TrackSurface on TimelineTracksState {
             child: Stack(
               children: [
                 ListenableBuilder(
-                  listenable: widget.playback,
+                  listenable: Listenable.merge([
+                    widget.playback,
+                    widget.playback.positionListenable,
+                  ]),
                   builder: (_, _) => Positioned(
                     key: const ValueKey('timeline-playhead'),
                     top: 0,

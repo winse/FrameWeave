@@ -99,10 +99,30 @@
 | **Phase 2** | 已完成 | `lib/src/edit_plans.dart`、`lib/src/ui/workspace_dialogs.dart`、`lib/src/ui/workspace.dart` | `ReviewQueue.entries()` 隔离损坏或被篡改的送审 JSON 至 `lesson.reviewReadErrors`，在 MCP `corrupt_files` 与桌面送审对话框顶部显著提示且不阻塞正常计划采用；`studioOperationReceipts` 限制为 200 条 FIFO |
 | **Phase 3** | 已完成 | `lib/src/mcp_schemas.dart`（新增）、`lib/src/mcp_server.dart`、`lib/src/edit_commands.dart`、`docs/ai-mcp-direction.md`、`README.md` | 拆分独立 Schema 与 `validateMcpFields`（支持 `oneOf`、`anyOf`、`not`、数组元素校验）；升级 `add_image_overlay` 寻轨参数，新增 `add_text_clip`、`set_mix_volume`、`move_clips_to_track`（MCP 工具总数扩展至 **23 个**，`apply_edit_plan` 批处理变体扩展至 **9 种**，完整保留 `bootcamp_` 兼容命名空间） |
 | **Phase 4** | 已完成 | `lib/src/render_tasks.dart`、`lib/src/render_composition.dart`、`lib/src/ui/render_dialog.dart`、`lib/src/playback_controller.dart`、`lib/src/ui/preview.dart`、`lib/src/ui/timeline_editor.dart`、`lib/src/ui/timeline_tracks.dart`、`lib/src/ui/track_surface.dart` | `PreviewRenderService` 共享 `MediaProbe` 缓存，默认 `maxConcurrent = 2` 排队限流（支持排队期即时取消），通过 `-progress pipe:1` 实时输出 `0.0 ~ 1.0` 编码进度并在桌面渲染面板展示百分比与确定进度条；`PlaybackController` 支持健康空闲解码器热复用池与 `positionListenable` 局部高频刷新 |
-| **Phase 5** | 已完成 | `analysis_options.yaml`、`.github/workflows/windows.yml`、`lib/src/change_summary.dart`、`lib/src/workspace_store.dart`、`test/optimization_plan_test.dart`（新增）及既有测试严格类型对齐 | 开启 `strict-casts`、`strict-inference`、`strict-raw-types` 与 `unawaited_futures` 等异步安全规则并实现零告警；`v*` 标签推送时自动创建 GitHub Release 并上传 Windows x64 ZIP 与 SHA-256 校验文件 |
+| **Phase 5** | 已完成 | `analysis_options.yaml`、`lib/src/change_summary.dart`、`lib/src/workspace_store.dart`、`test/optimization_plan_test.dart`（新增）及既有测试严格类型对齐 | 开启 `strict-casts`、`strict-inference`、`strict-raw-types` 与 `unawaited_futures` 等异步安全规则并实现零告警；`.github/workflows/windows.yml` 自动发版配置片段附于 5.3 节（GitHub API 集成未授予 `workflow` OAuth 权限范围，保留主分支原文件并附即用补丁） |
 
 ### 5.2 自动化校验结果
 
 - **代码格式检查**：`dart format --output=none --set-exit-if-changed bin lib test` → **75 个 Dart 文件 0 差异通过**。
 - **严格静态分析**：`dart analyze`（开启 `strict-casts: true`、`strict-inference: true`、`strict-raw-types: true`、`unawaited_futures: true`）→ **`No issues found!`（0 错误、0 警告、0 提示）**。
 - **全量单元、Widget、双进程并发锁与真实 FFmpeg 集成测试**：`flutter test --no-pub` → **214 项通过，0 失败，1 项跳过**（跳过项为可选本地 8 秒示例视频实测；新增 `test/optimization_plan_test.dart` 9 项专项测试全部通过）。
+
+### 5.3 GitHub Actions Tag 自动发布补丁（需本地带 `workflow` 权限提交）
+
+由于当前 GitHub API 应用令牌不包含 `workflow` 权限范围（无法直接通过 API 改写 `.github/workflows/windows.yml`），在本地推送版本标签前可将以下片段合入 `.github/workflows/windows.yml` 末尾并声明 `permissions: contents: write`：
+
+```yaml
+permissions:
+  contents: write
+
+      # 追加于 Upload ZIP and SHA-256 步骤之后：
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            build/dist/FrameWeave-*-windows-x64.zip
+            build/dist/FrameWeave-*-windows-x64.zip.sha256
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+```
