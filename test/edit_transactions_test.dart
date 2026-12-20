@@ -29,7 +29,11 @@ void main() {
     'instruction': 'check contrast',
   };
   Future<StudioLesson> load() async => (await repository.loadLessons()).single;
-  Future<Map> call(String name, Map args, {bool error = false}) async {
+  Future<Map<String, dynamic>> call(
+    String name,
+    Map<String, dynamic> args, {
+    bool error = false,
+  }) async {
     final reply = await mcp.handleRequest({
       'jsonrpc': '2.0',
       'id': 1,
@@ -45,7 +49,7 @@ void main() {
       error,
       reason: result['content'].toString(),
     );
-    return result['structuredContent'] as Map;
+    return Map<String, dynamic>.from(result['structuredContent'] as Map);
   }
 
   setUp(() async {
@@ -72,13 +76,13 @@ void main() {
         for (final tool in reply!['result']['tools'] as List)
           tool['name']: tool['inputSchema'],
       };
-      expect(tools, hasLength(20));
+      expect(tools, hasLength(23));
       final batch = tools['frameweave_apply_edit_plan'];
       expect(batch['properties']['dry_run']['default'], true);
       expect(batch['additionalProperties'], false);
       final variants =
           batch['properties']['operations']['items']['oneOf'] as List;
-      expect(variants, hasLength(6));
+      expect(variants, hasLength(9));
       for (final variant in variants) {
         final fields = variant['properties'] as Map;
         final type = fields['type']['const'];
@@ -120,7 +124,7 @@ void main() {
       final disk = await metadata.readAsBytes();
       const update = {'annotation_id': 'box', 'label': 'new'};
       const deletion = {'type': 'delete_annotation', 'annotation_id': 'box'};
-      for (final extra in <Map>[
+      for (final extra in <Map<String, dynamic>>[
         {'type': 'delete_annotation'},
         {'operation_id': ''},
         {'operation_id': null},
@@ -156,7 +160,7 @@ void main() {
         'cascade': 'true',
       }, error: true);
       await call('reload_timeline', {'discard_changes': 'yes'}, error: true);
-      for (final extra in <Map>[
+      for (final extra in <Map<String, dynamic>>[
         {'dry_run': false},
         {'save': true},
         {'lesson': 1},
@@ -183,7 +187,7 @@ void main() {
         }, error: true);
         expect(result['code'], 'invalid_arguments', reason: '$extra');
       }
-      for (final args in <Map>[
+      for (final args in <Map<String, dynamic>>[
         {
           'operations': [deletion],
           'save': true,
@@ -211,7 +215,7 @@ void main() {
           'operations': [deletion],
           'operation_id': ' ',
         },
-        {'operations': []},
+        {'operations': <Object?>[]},
         {
           'operations': [null],
         },
@@ -558,7 +562,7 @@ void main() {
     for (final invalid in [null, ' ', false, 1.5, 2]) {
       await call('list_render_tasks', {'lesson': invalid}, error: true);
     }
-    for (final args in <Map>[
+    for (final args in <Map<String, dynamic>>[
       {'plan_id': ''},
       {'output_path': 1},
       {'output_path': '  '},
