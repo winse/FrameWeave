@@ -312,12 +312,37 @@ class TimelineEdits {
       return v.toDouble();
     }
 
+    bool flag(String key, {required bool fallback}) {
+      if (!op.containsKey(key)) return fallback;
+      final v = op[key];
+      if (v is! bool) throw ArgumentError('$key 必须是布尔值');
+      return v;
+    }
+
+    int integer(String key, int fallback) {
+      if (!op.containsKey(key)) return fallback;
+      final v = op[key];
+      if (v is! num || !v.isFinite || v.toInt() != v) {
+        throw ArgumentError('$key 必须是整数');
+      }
+      return v.toInt();
+    }
+
     void range(double start, double end) {
       if (start < 0 || end <= start || end > project.durationSeconds + 1e-6) {
         throw ArgumentError(
           '无效时间范围 $start–$end，课程时长 ${project.durationSeconds}',
         );
       }
+    }
+
+    String? validatedTrackId(FrameWeaveTimelineTrackKind expectedKind) {
+      if (!op.containsKey('track_id')) return null;
+      final target = _track(project, text('track_id'));
+      if (target.kind != expectedKind) {
+        throw ArgumentError('图层类型不匹配，需要${expectedKind.label}图层');
+      }
+      return target.id;
     }
 
     FrameWeaveAnnotationRegion annotation() {
@@ -329,7 +354,7 @@ class TimelineEdits {
     }
 
     final type = text('type');
-    for (final key in ['x', 'y', 'width', 'height', 'opacity']) {
+    for (final key in ['x', 'y', 'width', 'height', 'opacity', 'volume']) {
       if (!op.containsKey(key)) continue;
       final value = number(key);
       if (value < 0 ||
@@ -382,10 +407,7 @@ class TimelineEdits {
         if (duration < FrameWeaveTimelineClip.minimumDuration) {
           throw ArgumentError('duration_seconds 小于片段最短时长');
         }
-        final zIndex = op.containsKey('z_index') ? op['z_index'] : 1;
-        if (zIndex is! num || !zIndex.isFinite || zIndex.toInt() != zIndex) {
-          throw ArgumentError('z_index 必须是整数');
-        }
+        final zIndex = integer('z_index', 1);
         final x = number('x', 0);
         final y = number('y', 0);
         final width = number('width', 1 - x);
@@ -393,12 +415,17 @@ class TimelineEdits {
         if (width < .05 || height < .05 || x + width > 1 || y + height > 1) {
           throw ArgumentError('叠加图片的宽高不能小于 0.05，且不得超出画面。');
         }
+        final targetTrackId = validatedTrackId(
+          FrameWeaveTimelineTrackKind.image,
+        );
+        final findFreeTrack = flag('find_free_track', fallback: false);
         final clip = FrameWeaveTimelineClip(
           id: text('clip_id', 'image-$idSeed'),
           assetId: asset.id,
           label: text('label', asset.label),
           path: asset.path,
           kind: FrameWeaveTimelineAssetKind.image,
+          trackId: targetTrackId,
           startSeconds: start,
           durationSeconds: duration,
           x: x,
@@ -406,10 +433,149 @@ class TimelineEdits {
           width: width,
           height: height,
           opacity: number('opacity', 1),
-          zIndex: zIndex.toInt(),
+          zIndex: zIndex,
         );
-        addClip(project, clip);
+        addClip(project, clip, findFreeTrack: findFreeTrack);
         return {'type': type, 'clip': clip.toJson()};
+      case 'add_text_clip':
+        final kindName = text('kind', 'text');
+        final clipKind = switch (kindName) {
+          'text' => FrameWeaveTimelineAssetKind.text,
+          'subtitle' => FrameWeaveTimelineAssetKind.subtitle,
+          _ => throw ArgumentError('kind 必须是 text 或 subtitle'),
+        };
+        final content = text('text');
+        final start = number('start_seconds');
+        final duration = number('duration_seconds');
+        range(start, start + duration);
+        if (duration < FrameWeaveTimelineClip.minimumDuration) {
+          throw ArgumentError('duration_seconds 小于片段最短时长');
+        }
+        final zIndex = integer('z_index', 2);
+        final isSubtitle = clipKind == FrameWeaveTimelineAssetKind.subtitle;
+        final x = number('x', isSubtitle ? 0.06 : 0.1);
+        final y = number('y', isSubtitle ? 0.78 : 0.15);
+        final defaultWidth = !op.containsKey('x')
+            ? (isSubtitle ? 0.88 : 0.8)
+            : 1 - x;
+        final defaultHeight = !op.containsKey('y')
+            ? (isSubtitle ? 0.16 : 0.24)
+            : 1 - y;
+        final width = number('width', defaultWidth);
+        final height = number('height', defaultHeight);
+        if (width < .05 ||
+            height < .05 ||
+            x + width > 1 + 1e-9 ||
+            y + height > 1 + 1e-9) {
+          throw ArgumentError('文字片段的宽高不能小于 0.05，且不得超出画面。');
+        }
+        final expectedTrackKind = isSubtitle
+            ? FrameWeaveTimelineTrackKind.subtitle
+            : FrameWeaveTimelineTrackKind.text;
+        final targetTrackId = validatedTrackId(expectedTrackKind);
+        final findFreeTrack = flag('find_free_track', fallback: true);
+        final trimmed = content.trim();
+        final defaultLabel = trimmed.runes.length <= 24
+            ? trimmed
+            : '${String.fromCharCodes(trimmed.runes.take(24))}…';
+        final clip = FrameWeaveTimelineClip(
+          id: text('clip_id', '$kindName-$idSeed'),
+          assetId: '',
+          label: text('label', defaultLabel),
+          path: '',
+          text: content,
+          kind: clipKind,
+          trackId: targetTrackId,
+          startSeconds: start,
+          durationSeconds: duration,
+          x: x,
+          y: y,
+          width: math.min(width, 1 - x),
+          height: math.min(height, 1 - y),
+          opacity: number('opacity', 1),
+          zIndex: zIndex,
+        );
+        addClip(project, clip, findFreeTrack: findFreeTrack);
+        return {'type': type, 'clip': clip.toJson()};
+      case 'set_mix_volume':
+        if (op.containsKey('track_id') == op.containsKey('clip_id')) {
+          throw ArgumentError('请提供且仅提供 track_id 或 clip_id');
+        }
+        if (!op.containsKey('volume') && !op.containsKey('muted')) {
+          throw ArgumentError('请至少提供 volume 或 muted');
+        }
+        final nextVolume = op.containsKey('volume') ? number('volume') : null;
+        final nextMuted = op.containsKey('muted')
+            ? flag('muted', fallback: false)
+            : null;
+        if (op.containsKey('track_id')) {
+          final track = _track(project, text('track_id'));
+          if (!track.kind.hasSound) {
+            throw ArgumentError('该图层不支持音量调节：${track.id}');
+          }
+          final before = track.toJson();
+          if (nextVolume != null) track.volume = nextVolume;
+          if (nextMuted != null) track.muted = nextMuted;
+          return {
+            'type': type,
+            'target': 'track',
+            'before': before,
+            'after': track.toJson(),
+            'track': track.toJson(),
+          };
+        }
+        final clipId = text('clip_id');
+        final clip = project.clips.firstWhere(
+          (c) => c.id == clipId,
+          orElse: () => throw StateError('片段不存在：$clipId'),
+        );
+        _requireUnlocked(clip);
+        if (!clip.trackKind.hasSound) {
+          throw ArgumentError('该片段不支持音量调节：$clipId');
+        }
+        final before = clip.toJson();
+        if (nextVolume != null) clip.volume = nextVolume;
+        if (nextMuted != null) clip.muted = nextMuted;
+        clip.normalize(project.durationSeconds);
+        return {
+          'type': type,
+          'target': 'clip',
+          'before': before,
+          'after': clip.toJson(),
+          'clip': clip.toJson(),
+        };
+      case 'move_clips_to_track':
+        final rawIds = op['clip_ids'];
+        if (rawIds is! List || rawIds.isEmpty) {
+          throw ArgumentError('clip_ids 必须是包含至少一个片段 ID 的数组');
+        }
+        final ids = <String>[];
+        final seen = <String>{};
+        for (final item in rawIds) {
+          if (item is! String || item.trim().isEmpty) {
+            throw ArgumentError('clip_ids 包含无效片段 ID');
+          }
+          if (seen.add(item)) ids.add(item);
+        }
+        final clips = [
+          for (final id in ids)
+            project.clips.firstWhere(
+              (c) => c.id == id,
+              orElse: () => throw StateError('片段不存在：$id'),
+            ),
+        ];
+        final targetId = text('target_track_id');
+        final beforeTracks = {
+          for (final clip in clips) clip.id: project.trackFor(clip).id,
+        };
+        moveToTrack(project, clips, targetId);
+        return {
+          'type': type,
+          'target_track_id': targetId,
+          'moved_clip_ids': ids,
+          'before_tracks': beforeTracks,
+          'clips': [for (final clip in clips) clip.toJson()],
+        };
       case 'create_annotation':
         final start = number('start_seconds');
         final end = number('end_seconds');
@@ -458,10 +624,11 @@ class TimelineEdits {
         };
       case 'delete_annotation':
         final id = text('annotation_id');
-        if (op.containsKey('cascade') && op['cascade'] is! bool) {
-          throw ArgumentError('cascade 必须是布尔值');
-        }
-        removeAnnotation(project, id, cascade: op['cascade'] == true);
+        removeAnnotation(
+          project,
+          id,
+          cascade: flag('cascade', fallback: false),
+        );
         return {'type': type, 'deleted_annotation_id': id};
       case 'create_ai_request':
         final item = annotation();
