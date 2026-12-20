@@ -10,6 +10,7 @@ import 'timeline_models.dart';
 import 'workspace_store.dart';
 
 const _receiptKey = 'studioOperationReceipts';
+const maxOperationReceipts = 200;
 
 Map<String, dynamic> _receipts(FrameWeaveTimelineProject project) =>
     Map<String, dynamic>.from(project.extra[_receiptKey] as Map? ?? const {});
@@ -70,7 +71,7 @@ class EditPlan {
         opId,
         hash,
         base,
-        [],
+        const [],
         replayed: true,
       );
     }
@@ -96,6 +97,9 @@ class EditPlan {
       );
     }
     receipts[opId] = hash;
+    while (receipts.length > maxOperationReceipts) {
+      receipts.remove(receipts.keys.first);
+    }
     working.extra[_receiptKey] = receipts;
     return EditPlan._(
       lesson.stem,
@@ -118,13 +122,17 @@ class EditPlan {
   };
 
   factory EditPlan._read(Map<String, dynamic> json) {
+    final candidate = json['candidate'];
+    if (candidate is! Map) {
+      throw const FormatException('送审计划缺少候选时间线');
+    }
     final plan = EditPlan._(
       json['lesson'] as String,
       json['base_revision'] as String,
       json['base_hash'] as String,
       json['operation_id'] as String,
       json['operation_hash'] as String,
-      json['candidate'] as Map<String, dynamic>,
+      Map<String, dynamic>.from(candidate),
       const [],
     );
     if (json['plan_id'] != plan.id) throw const FormatException('送审计划内容已改变');
@@ -243,6 +251,8 @@ class ReviewQueue {
     StudioLesson lesson, {
     StoredMetadata? persisted,
   }) async {
+    final errors = <String>[];
+    lesson.reviewReadErrors = errors;
     final dir = _dir(lesson);
     if (!await dir.exists()) return [];
     final timeline = persisted?.fields?['timeline'];
@@ -251,24 +261,43 @@ class ReviewQueue {
     final entries = <ReviewEntry>[];
     await for (final file in dir.list(followLinks: false)) {
       if (file is! File || p.extension(file.path) != '.json') continue;
-      final raw = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
-      final plan = EditPlan._read(raw);
-      if (plan.lesson != lesson.stem ||
-          p.basename(file.path) != '${plan.id}.json') {
-        continue;
+      try {
+        final decoded = jsonDecode(await file.readAsString());
+        if (decoded is! Map) {
+          throw const FormatException('送审计划不是 JSON 对象');
+        }
+        final raw = Map<String, dynamic>.from(decoded);
+        final plan = EditPlan._read(raw);
+        if (plan.lesson != lesson.stem ||
+            p.basename(file.path) != '${plan.id}.json') {
+          errors.add('${p.basename(file.path)}：课程或计划 ID 与文件名不匹配');
+          continue;
+        }
+        final createdAt = raw['created_at'];
+        if (createdAt is! String || createdAt.trim().isEmpty) {
+          throw const FormatException('送审计划缺少创建时间');
+        }
+        final applied = persisted == null
+            ? plan.appliedTo(lesson)
+            : receipts is Map &&
+                  receipts[plan.operationId] == plan.operationHash;
+        final status = applied
+            ? (persisted == null && lesson.dirty ? 'draft' : 'committed')
+            : raw['status'] == 'rejected'
+            ? 'rejected'
+            : plan.baseRevision != revision
+            ? 'stale'
+            : 'pending';
+        entries.add(ReviewEntry(plan, status, createdAt));
+      } on FormatException catch (error) {
+        errors.add('${p.basename(file.path)}：${error.message}');
+      } on TypeError {
+        errors.add('${p.basename(file.path)}：字段类型错误');
+      } on FileSystemException catch (error) {
+        errors.add('${p.basename(file.path)}：${error.message}');
       }
-      final applied = persisted == null
-          ? plan.appliedTo(lesson)
-          : receipts is Map && receipts[plan.operationId] == plan.operationHash;
-      final status = applied
-          ? (persisted == null && lesson.dirty ? 'draft' : 'committed')
-          : raw['status'] == 'rejected'
-          ? 'rejected'
-          : plan.baseRevision != revision
-          ? 'stale'
-          : 'pending';
-      entries.add(ReviewEntry(plan, status, raw['created_at'] as String));
     }
+    errors.sort();
     return entries..sort((a, b) => b.createdAt.compareTo(a.createdAt));
   }
 
@@ -278,7 +307,9 @@ class ReviewQueue {
     required bool accept,
   }) => repository.store.locked(File(lesson.metadataPath), () async {
     final file = _file(lesson, plan);
-    final raw = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+    final raw = Map<String, dynamic>.from(
+      jsonDecode(await file.readAsString()) as Map,
+    );
     if (EditPlan._read(raw).id != plan.id ||
         raw['status'] != 'pending' ||
         plan.appliedTo(lesson)) {
