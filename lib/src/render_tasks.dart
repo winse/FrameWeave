@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -6,8 +7,11 @@ import 'dart:math' as math;
 import 'package:path/path.dart' as p;
 
 import 'course_structure.dart';
+import 'json_utils.dart';
+import 'media_probe.dart';
 import 'repository.dart';
 import 'timeline_models.dart';
+import 'workspace_paths.dart';
 import 'workspace_store.dart';
 
 part 'render_composition.dart';
@@ -29,6 +33,7 @@ class PreviewRenderTask {
     this.completedAt,
     this.error,
     this.processId,
+    this.progress,
   });
 
   final String id;
@@ -45,26 +50,31 @@ class PreviewRenderTask {
   String? completedAt;
   String? error;
   int? processId;
+  double? progress;
 
   bool get _active => status == 'queued' || status == 'running';
 
   factory PreviewRenderTask.fromJson(Map<String, dynamic> json) {
+    final rawProgress = (json['progress'] as num?)?.toDouble();
     return PreviewRenderTask(
-      id: _asString(json['id']),
-      lesson: _asString(json['lesson']),
-      outputPath: _asString(json['output_path']),
-      status: _asString(json['status'], fallback: 'failed'),
-      createdAt: _asString(json['created_at']),
+      id: asTrimmedString(json['id']),
+      lesson: asTrimmedString(json['lesson']),
+      outputPath: asTrimmedString(json['output_path']),
+      status: asTrimmedString(json['status'], fallback: 'failed'),
+      createdAt: asTrimmedString(json['created_at']),
       startSeconds: (json['start_seconds'] as num?)?.toDouble(),
       endSeconds: (json['end_seconds'] as num?)?.toDouble(),
       includeAnnotations: json['include_annotations'] == true,
       burnSubtitles: json['burn_subtitles'] == true,
       ownerPid: (json['owner_pid'] as num?)?.toInt(),
-      startedAt: _nullableString(json['started_at']),
-      completedAt: _nullableString(json['completed_at']),
-      error: _nullableString(json['error']),
+      startedAt: asNullableTrimmedString(json['started_at']),
+      completedAt: asNullableTrimmedString(json['completed_at']),
+      error: asNullableTrimmedString(json['error']),
       processId: json['process_id'] is num
           ? (json['process_id'] as num).toInt()
+          : null,
+      progress: rawProgress != null && rawProgress.isFinite
+          ? rawProgress.clamp(0.0, 1.0)
           : null,
     );
   }
@@ -84,15 +94,21 @@ class PreviewRenderTask {
     if (completedAt != null) 'completed_at': completedAt,
     if (error != null) 'error': error,
     if (processId != null) 'process_id': processId,
+    if (progress != null) 'progress': progress,
   };
 }
 
 class PreviewRenderService {
-  PreviewRenderService(this.rootPath);
+  PreviewRenderService(this.rootPath, {this._probe, this.maxConcurrent = 2})
+    : assert(maxConcurrent >= 1);
 
   final String rootPath;
+  final MediaProbe? _probe;
+  final int maxConcurrent;
   late final _files = _RenderFiles(rootPath);
   final Map<String, _RenderJob> _jobs = {};
+  final Queue<Completer<void>> _waiters = Queue<Completer<void>>();
+  int _runningCount = 0;
 
   List<String> get activeLocalIds => [
     for (final job in _jobs.values)
@@ -143,6 +159,7 @@ class PreviewRenderService {
       endSeconds: end,
       includeAnnotations: includeAnnotations,
       burnSubtitles: burnSubtitles,
+      progress: 0.0,
     );
     final job = _RenderJob(task, _files);
     final owner = await _files.tryClaim(id);
@@ -216,39 +233,94 @@ class PreviewRenderService {
     if (result?._active != true) await _removeIfPresent(request);
   }
 
+  bool _tryAcquireSlotSync(_RenderJob job) {
+    job.checkCancelled();
+    if (_runningCount < maxConcurrent) {
+      _runningCount++;
+      return true;
+    }
+    return false;
+  }
+
+  Future<void> _waitForSlot(_RenderJob job) async {
+    job.checkCancelled();
+    final waiter = Completer<void>();
+    job._slotWaiter = waiter;
+    _waiters.addLast(waiter);
+    final monitor = Timer.periodic(const Duration(milliseconds: 150), (_) {
+      if (job._request.existsSync()) job.cancel();
+    });
+    try {
+      await waiter.future;
+    } finally {
+      monitor.cancel();
+      job._slotWaiter = null;
+    }
+  }
+
+  void _releaseSlot() {
+    while (_waiters.isNotEmpty) {
+      final next = _waiters.removeFirst();
+      if (!next.isCompleted) {
+        next.complete();
+        return;
+      }
+    }
+    _runningCount = math.max(0, _runningCount - 1);
+  }
+
   Future<void> _run(
     _RenderJob job,
     RandomAccessFile owner,
     FrameWeaveTimelineProject project,
     List<StudioSubtitleCue> cues,
   ) async {
-    final task = job.task
-      ..status = 'running'
-      ..startedAt = _now();
+    final task = job.task;
     // Both createTask() and local polling expose this live task. Keep the
     // outcome private until the terminal record is flushed and the lease closed.
     final outcome = PreviewRenderTask.fromJson(task.toJson());
     Directory? scratch;
+    var acquiredSlot = false;
     try {
+      if (_tryAcquireSlotSync(job)) {
+        acquiredSlot = true;
+      } else {
+        await _waitForSlot(job);
+        acquiredSlot = true;
+      }
+      job.checkCancelled();
+      final startedAt = _now();
+      task
+        ..status = 'running'
+        ..startedAt = startedAt;
+      outcome
+        ..status = 'running'
+        ..startedAt = startedAt;
       await _files.save(task);
       job.checkCancelled();
       scratch = await Directory(_files.previews).createTemp('.${task.id}-');
       // Record only the randomly generated basename on the locked handle. A
       // later observer can remove unpublished scripts after a preparation crash.
       await owner.writeString(p.basename(scratch.path));
-      final composition = _Composition(job, project, scratch);
+      final composition = _Composition(job, project, scratch, probe: _probe);
       await composition.render(cues);
       job.checkCancelled();
       _files.publish(composition.output, task.outputPath);
-      outcome.status = 'completed';
+      outcome
+        ..status = 'completed'
+        ..progress = 1.0;
     } on _RenderCancelled {
       outcome.status = 'cancelled';
     } catch (error) {
       outcome.status = 'failed';
       outcome.error = '$error';
     } finally {
+      if (acquiredSlot) _releaseSlot();
       if (scratch != null) await _removeIfPresent(scratch);
       outcome.completedAt = _now();
+      if (outcome.status != 'completed') {
+        outcome.progress = task.progress;
+      }
       try {
         await _files
             .save(outcome)
@@ -263,6 +335,7 @@ class PreviewRenderService {
         ..processId = null
         ..completedAt = outcome.completedAt
         ..error = outcome.error
+        ..progress = outcome.progress
         ..status = outcome.status;
     }
   }
@@ -277,11 +350,16 @@ class _RenderJob {
   final _RenderFiles files;
   late final Future<void> finished;
   late final _request = files.cancelRequest(task.id);
+  Completer<void>? _slotWaiter;
   Process? _process;
   bool _cancelled = false;
 
   void cancel() {
     _cancelled = true;
+    final waiter = _slotWaiter;
+    if (waiter != null && !waiter.isCompleted) {
+      waiter.completeError(_RenderCancelled());
+    }
     _process?.kill();
   }
 
@@ -293,17 +371,82 @@ class _RenderJob {
     String tool,
     List<String> arguments, {
     required Directory scratch,
+    double? totalSeconds,
   }) async {
     checkCancelled();
     final encoding = tool == 'ffmpeg';
     final process = await Process.start(
-      _executable(tool),
+      WorkspacePaths.requireMediaExecutable(tool),
       arguments,
       workingDirectory: scratch.path,
     );
     _process = process;
     const decoder = Utf8Decoder(allowMalformed: true);
-    final stdout = process.stdout.transform(decoder).join();
+    var initialPidSaved = false;
+    final Future<String> stdout;
+    if (encoding && totalSeconds != null && totalSeconds > 0) {
+      var lastSavedProgress = task.progress ?? 0.0;
+      var lastSavedAt = DateTime.now();
+      Future<void>? pendingProgressSave;
+      stdout = () async {
+        try {
+          await for (final line
+              in process.stdout
+                  .transform(decoder)
+                  .transform(const LineSplitter())) {
+            int? micros;
+            if (line.startsWith('out_time_us=')) {
+              micros = int.tryParse(
+                line.substring('out_time_us='.length).trim(),
+              );
+            } else if (line.startsWith('out_time_ms=')) {
+              micros = int.tryParse(
+                line.substring('out_time_ms='.length).trim(),
+              );
+            }
+            if (micros != null && micros >= 0) {
+              final ratio = (micros / (totalSeconds * 1000000.0)).clamp(
+                0.0,
+                0.99,
+              );
+              if (ratio > (task.progress ?? 0.0)) {
+                task.progress = ratio;
+                final now = DateTime.now();
+                if (initialPidSaved &&
+                    pendingProgressSave == null &&
+                    !_cancelled &&
+                    task.processId != null &&
+                    ratio - lastSavedProgress >= 0.02 &&
+                    now.difference(lastSavedAt) >=
+                        const Duration(milliseconds: 500)) {
+                  lastSavedProgress = ratio;
+                  lastSavedAt = now;
+                  late final Future<void> currentSave;
+                  currentSave = files
+                      .save(task)
+                      .catchError((Object _) {
+                        // Best-effort live progress checkpointing.
+                      })
+                      .whenComplete(() {
+                        if (identical(pendingProgressSave, currentSave)) {
+                          pendingProgressSave = null;
+                        }
+                      });
+                  pendingProgressSave = currentSave;
+                }
+              }
+            }
+          }
+        } finally {
+          if (pendingProgressSave != null) {
+            await pendingProgressSave;
+          }
+        }
+        return '';
+      }();
+    } else {
+      stdout = process.stdout.transform(decoder).join();
+    }
     final stderr = process.stderr.transform(decoder).fold<String>('', (a, b) {
       final message = a + b;
       return message.length <= 4096
@@ -327,6 +470,7 @@ class _RenderJob {
         task.processId = process.pid;
         try {
           await files.save(task);
+          initialPidSaved = true;
         } catch (_) {
           process.kill();
           await process.exitCode;
@@ -347,30 +491,7 @@ class _RenderJob {
       task.processId = null;
     }
   }
-
-  static String _executable(String tool) {
-    final path = Platform.environment['PATH'] ?? '';
-    for (final directory in path.split(Platform.isWindows ? ';' : ':')) {
-      if (directory.trim().isEmpty) continue;
-      final file = File(
-        p.join(
-          directory.replaceAll('"', ''),
-          Platform.isWindows ? '$tool.exe' : tool,
-        ),
-      );
-      if (file.existsSync()) return file.absolute.path;
-    }
-    throw StateError('$tool was not found on PATH.');
-  }
 }
 
 String _now() => DateTime.now().toUtc().toIso8601String();
 String _nonce() => math.Random.secure().nextInt(1 << 32).toRadixString(16);
-
-String _asString(Object? value, {String fallback = ''}) =>
-    value is String && value.trim().isNotEmpty ? value.trim() : fallback;
-
-String? _nullableString(Object? value) {
-  final text = _asString(value);
-  return text.isEmpty ? null : text;
-}

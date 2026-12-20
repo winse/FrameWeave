@@ -145,7 +145,7 @@ class _TimelineEditorState extends TimelineCommandState {
       onEnded: widget.onEnded,
     );
     _lastPosition = _playback.position;
-    _playback.addListener(_positionChanged);
+    _playback.positionListenable.addListener(_positionChanged);
     final controller = _playback;
     unawaited(
       controller.initialize().then((_) {

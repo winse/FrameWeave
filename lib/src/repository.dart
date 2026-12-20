@@ -7,8 +7,10 @@ import 'package:path/path.dart' as p;
 import 'course_content.dart';
 import 'course_structure.dart';
 import 'edit_history.dart';
+import 'json_utils.dart';
 import 'media_probe.dart';
 import 'timeline_models.dart';
+import 'workspace_paths.dart';
 import 'workspace_store.dart';
 
 export 'workspace_store.dart' show RevisionConflict;
@@ -93,13 +95,14 @@ class StudioLesson {
   String? _savedHash;
   String? _draftRevision;
   List<String> draftReadErrors = const [];
+  List<String> reviewReadErrors = const [];
   StudioCourseStructure? _structure;
   Map<String, dynamic>? _structureMetadata;
   double? _structureDuration;
 
   bool get readOnly => readError != null;
   String get stem => '${number.toString().padLeft(2, '0')}-$slug';
-  int get revision => _asInt(metadataExtras['studioRevision']);
+  int get revision => asInt(metadataExtras['studioRevision']);
   bool get hasDuration =>
       durationKnown ||
       timeline.clips.isNotEmpty ||
@@ -223,15 +226,17 @@ class StudioRepository {
     if (!await manifestFile.exists()) {
       throw StateError('未找到 manifest.json。当前工作区 $rootPath');
     }
-    final manifest = _asMap(jsonDecode(await manifestFile.readAsString()));
+    final manifest = asJsonMap(jsonDecode(await manifestFile.readAsString()));
     final lessons = <StudioLesson>[];
     final library = await _discoverAssets();
     final stems = <String>{};
-    for (final value in _asList(manifest['lessons'])) {
-      final map = _asMap(value);
-      final number = _asInt(map['number'], fallback: lessons.length + 1);
-      final slug = _asString(map['slug'], fallback: 'lesson-$number');
-      final title = _asString(map['title'], fallback: slug);
+    for (final value in asJsonList(manifest['lessons'])) {
+      final map = asJsonMap(value);
+      final number = asInt(map['number'], fallback: lessons.length + 1);
+      final slug = asTrimmedString(map['slug'], fallback: 'lesson-$number');
+      final title = cleanLegacyMojibake(
+        asTrimmedString(map['title'], fallback: slug),
+      );
       final stem = '${number.toString().padLeft(2, '0')}-$slug';
       if (slug.contains(RegExp(r'[/\\:\x00]')) ||
           !stems.add(stem.toLowerCase())) {
@@ -252,7 +257,7 @@ class StudioRepository {
         number: number,
         slug: slug,
         title: title,
-        manifestDuration: _positive(map['durationSeconds']),
+        manifestDuration: asPositiveDouble(map['durationSeconds']),
         videoPath: videoPath,
         audioPath: audio.isEmpty ? '' : resolveAsset(audio, audio),
         timeline: FrameWeaveTimelineProject.empty(),
@@ -324,7 +329,7 @@ class StudioRepository {
       fields['alignmentReview'],
       fields,
     ]) {
-      final ref = _audioReference(_asMap(source));
+      final ref = _audioReference(asJsonMap(source));
       if (ref.isNotEmpty) {
         yield p.normalize(resolveAsset(ref, p.join('video-studio', ref)));
       }
@@ -361,12 +366,12 @@ class StudioRepository {
     Map<String, String> audioFiles,
     Future<MediaInfo?> Function(String) inspect,
   ) async {
-    final preview = _asMap(fields['latestPreview']);
-    final alignment = _asMap(fields['alignmentReview']);
+    final preview = asJsonMap(fields['latestPreview']);
+    final alignment = asJsonMap(fields['alignmentReview']);
     var videoPath = lesson.originalVideoPath;
     for (final ref in [
-      _asString(preview['videoPath'] ?? preview['video_path']),
-      _asString(alignment['previewPath'] ?? alignment['preview_path']),
+      asTrimmedString(preview['videoPath'] ?? preview['video_path']),
+      asTrimmedString(alignment['previewPath'] ?? alignment['preview_path']),
     ]) {
       if (ref.isEmpty) continue;
       final path = p.normalize(resolveAsset(ref, p.join('video-studio', ref)));
@@ -458,15 +463,15 @@ class StudioRepository {
         probes.putIfAbsent(p.canonicalize(path), () => probe.inspect(path));
     final (:video, :audio, :original, :videoInfo, :audioLength) =
         await _lessonSources(lesson, fields, audioFiles, inspect);
-    final videoLength = _positive(videoInfo?.durationSeconds);
-    final data = _asMap(fields['timeline']);
+    final videoLength = asPositiveDouble(videoInfo?.durationSeconds);
+    final data = asJsonMap(fields['timeline']);
     final savedDuration = data['durationSeconds'];
     if (savedDuration != null &&
         double.tryParse('$savedDuration')?.isFinite != true) {
       throw const FormatException('时间线时长无效');
     }
     final duration =
-        _positive(savedDuration) ??
+        asPositiveDouble(savedDuration) ??
         _metadataDuration(fields) ??
         lesson.manifestDuration ??
         videoLength ??
@@ -480,7 +485,9 @@ class StudioRepository {
     if (videoInfo != null && videoInfo.width > 0 && videoInfo.height > 0) {
       data['canvasWidth'] ??= videoInfo.width;
       data['canvasHeight'] ??= videoInfo.height;
-      if (_positive(videoInfo.fps) != null) data['fps'] ??= videoInfo.fps;
+      if (asPositiveDouble(videoInfo.fps) != null) {
+        data['fps'] ??= videoInfo.fps;
+      }
     }
     for (final key in ['clips', 'annotations', 'aiRequests']) {
       if (!data.containsKey(key) && fields[key] is List) {
@@ -518,7 +525,7 @@ class StudioRepository {
           final source = await inspect(clip.path);
           final length = clip.kind == FrameWeaveTimelineAssetKind.audio
               ? _audioLength(source)
-              : _positive(source?.durationSeconds);
+              : asPositiveDouble(source?.durationSeconds);
           clip.sourceDurationSeconds = length ?? clip.sourceDurationSeconds;
         }
       }
@@ -659,7 +666,7 @@ class StudioRepository {
         final document = await store.read(file);
         final fields = document.fields;
         if (fields == null) continue;
-        final base = _asString(fields['baseRevision']);
+        final base = asTrimmedString(fields['baseRevision']);
         if (fields['timeline'] is! Map || base.isEmpty) {
           throw const FormatException('草稿缺少时间线或基线');
         }
@@ -667,7 +674,8 @@ class StudioRepository {
           StudioDraft(
             file,
             base,
-            FrameWeaveTimelineProject.fromJson(fields['timeline'])..normalize(),
+            FrameWeaveTimelineProject.fromJson(asJsonMap(fields['timeline']))
+              ..normalize(),
             document.revision,
           ),
         );
@@ -718,31 +726,11 @@ class StudioRepository {
     });
   }
 
-  String resolveAsset(Object? raw, String fallback) {
-    final value = _asString(raw);
-    if (value.isEmpty) return p.join(rootPath, fallback);
-    var normalized = value
-        .replaceAll('\\', Platform.pathSeparator)
-        .replaceAll('/', Platform.pathSeparator);
-    final marker =
-        'artifacts${Platform.pathSeparator}palantir-bootcamp-videos${Platform.pathSeparator}';
-    final index = normalized.toLowerCase().indexOf(marker.toLowerCase());
-    if (index >= 0) normalized = normalized.substring(index + marker.length);
-    if (p.isAbsolute(normalized)) return normalized;
-    final candidate = p.join(rootPath, normalized);
-    if (value == fallback || File(candidate).existsSync()) return candidate;
-    return p.join(
-      rootPath,
-      fallback
-          .replaceAll('\\', Platform.pathSeparator)
-          .replaceAll('/', Platform.pathSeparator),
-    );
-  }
+  String resolveAsset(Object? raw, String fallback) =>
+      WorkspacePaths.resolveAssetPath(rootPath, raw, fallback);
 
   String _fileId(FrameWeaveTimelineAssetKind kind, String path) {
-    final key = p
-        .relative(p.canonicalize(path), from: rootPath)
-        .replaceAll('\\', '/');
+    final key = WorkspacePaths.stableAssetKey(rootPath, path);
     return 'file-${kind.name}-${jsonHash(key).substring(0, 20)}';
   }
 
@@ -890,55 +878,30 @@ const _videoExtensions = {
 String _fileStem(String path) =>
     p.withoutExtension(p.normalize(path)).toLowerCase();
 
-String _audioReference(Map<String, dynamic> source) => _asString(
+String _audioReference(Map<String, dynamic> source) => asTrimmedString(
   source['audioPath'] ??
       source['audio_path'] ??
-      _asMap(source['assetPaths'])['audio'],
+      asJsonMap(source['assetPaths'])['audio'],
 );
 
 double? _audioLength(MediaInfo? info) =>
-    _positive(info?.audioDurationSeconds) ?? _positive(info?.durationSeconds);
-
-double? _positive(Object? raw) {
-  final value = _asDouble(raw);
-  return value.isFinite && value > 0 ? value : null;
-}
+    asPositiveDouble(info?.audioDurationSeconds) ??
+    asPositiveDouble(info?.durationSeconds);
 
 double? _metadataDuration(Map<String, dynamic> metadata) {
-  final alignment = _asMap(metadata['alignmentReview']);
+  final alignment = asJsonMap(metadata['alignmentReview']);
   for (final value in [
     alignment['previewDurationSeconds'],
     alignment['audioDurationSeconds'],
     metadata['durationSeconds'],
   ]) {
-    final duration = _asDouble(value);
+    final duration = asDouble(value);
     if (duration.isFinite && duration > 0) return duration;
   }
   var maximum = 0.0;
-  for (final item in _asList(alignment['scenes'])) {
-    final end = _asDouble(_asMap(item)['endSeconds']);
+  for (final item in asJsonList(alignment['scenes'])) {
+    final end = asDouble(asJsonMap(item)['endSeconds']);
     if (end.isFinite && end > maximum) maximum = end;
   }
   return maximum > 0 ? maximum : null;
 }
-
-Map<String, dynamic> _asMap(Object? value) =>
-    value is Map ? Map<String, dynamic>.from(value) : <String, dynamic>{};
-List<Object?> _asList(Object? value) =>
-    value is List ? List<Object?>.from(value) : const [];
-String _asString(Object? value, {String fallback = ''}) {
-  if (value is String && value.trim().isNotEmpty) {
-    return value
-        .trim()
-        .replaceAll(' 鈥?', ' — ')
-        .replaceAll('鈥?', '—')
-        .replaceAll('â€”', '—');
-  }
-  return fallback;
-}
-
-int _asInt(Object? value, {int fallback = 0}) =>
-    value is num ? value.toInt() : int.tryParse('$value') ?? fallback;
-
-double _asDouble(Object? value) =>
-    value is num ? value.toDouble() : double.tryParse('$value') ?? 0;

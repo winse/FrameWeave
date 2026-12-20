@@ -160,7 +160,7 @@ dart run bin/frameweave_studio_mcp.dart --root=D:\courses\review-copy
 
 检查 `before`、`after`、`changes` 和返回的 `plan_id`。若需人审，用同一工具传 `{"lesson":1,"plan_id":"<返回值>","submit_for_review":true}`，再到桌面处理。若已获准直接提交**未送审**的候选，改用 `{"lesson":1,"plan_id":"<返回值>","dry_run":false,"save":true}`。两条路径二选一，不要在传 `plan_id` 时重复传 `operations` 或 `operation_id`。
 
-详见 [20 个 MCP 工具、会话与重试示例](docs/ai-mcp-direction.md)。
+详见 [23 个 MCP 工具、会话与重试示例](docs/ai-mcp-direction.md)。
 
 ## 局部渲染
 

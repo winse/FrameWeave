@@ -137,8 +137,9 @@ Future<Object?> chooseSnapshot(
 
 Future<ReviewEntry?> chooseReview(
   BuildContext context,
-  List<ReviewEntry> entries,
-) => showDialog<ReviewEntry>(
+  List<ReviewEntry> entries, {
+  List<String> readErrors = const [],
+}) => showDialog<ReviewEntry>(
   context: context,
   builder: (context) => SimpleDialog(
     title: const Text('本课送审计划'),
@@ -148,7 +149,18 @@ Future<ReviewEntry?> chooseReview(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (entries.isEmpty)
+            if (readErrors.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 8,
+                ),
+                child: SelectableText(
+                  '以下送审文件无法读取，原件已保留：\n${readErrors.join('\n')}',
+                  style: const TextStyle(color: Colors.orange),
+                ),
+              ),
+            if (entries.isEmpty && readErrors.isEmpty)
               const Padding(
                 padding: EdgeInsets.all(20),
                 child: Text('暂无计划。通过 MCP 预演并显式送审后，计划将显示在这里。'),
@@ -194,7 +206,7 @@ Future<DiffChoice?> compareChanges(
 }) => showDialog<DiffChoice>(
   context: context,
   builder: (context) {
-    final changes = summary['changes'] as List;
+    final changes = summary['changes'] as List<Object?>;
     return AlertDialog(
       title: Text(title),
       content: SizedBox(
@@ -213,7 +225,7 @@ Future<DiffChoice?> compareChanges(
               child: ListView.builder(
                 itemCount: changes.length,
                 itemBuilder: (context, index) {
-                  final change = changes[index] as Map;
+                  final change = changes[index]! as Map<Object?, Object?>;
                   final fields = change['fields'];
                   final before = change['before'];
                   final after = change['after'];

@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 
 import 'course_structure.dart';
 import 'repository.dart' show StudioLesson;
+import 'workspace_paths.dart';
 
 typedef TranscriptCue = StudioSubtitleCue;
 typedef _Source = ({String path, int size, DateTime modified});
@@ -50,7 +51,7 @@ class CourseTranscriptIndex {
       metadata,
       metadata['latestPreview'],
       metadata['alignmentReview'],
-    ].whereType<Map>().expand(_references);
+    ].whereType<Map<Object?, Object?>>().expand(_references);
     final explicit = await _firstExisting(references.expand(_resolve));
     if (explicit != null) return explicit;
 
@@ -65,7 +66,6 @@ class CourseTranscriptIndex {
     );
     if (indexed != null) return indexed;
 
-    // All lessons, including simultaneous requests, share the directory walk.
     final folders = await (_folders ??= _scanFolders());
     return _firstExisting(folders.expand((folder) => folder.pathsFor(lesson)));
   }
@@ -122,7 +122,7 @@ class CourseTranscriptIndex {
       if (index is! Map) return const {};
       final lessons = index['lessons'];
       if (lessons is! List) return const {};
-      for (final entry in lessons.whereType<Map>()) {
+      for (final entry in lessons.whereType<Map<Object?, Object?>>()) {
         final raw =
             entry['courseNumber'] ?? entry['lessonNumber'] ?? entry['number'];
         final number = int.tryParse('$raw');
@@ -133,13 +133,12 @@ class CourseTranscriptIndex {
     } on FileSystemException {
       return const {};
     } on FormatException {
-      // A broken index does not disable discovery in the subtitle folders.
       return const {};
     }
     return bindings;
   }
 
-  static Iterable<String> _references(Map row) sync* {
+  static Iterable<String> _references(Map<Object?, Object?> row) sync* {
     final assets = row['assetPaths'];
     for (final raw in [
       row['subtitlePath'],
@@ -155,11 +154,9 @@ class CourseTranscriptIndex {
   }
 
   Iterable<String> _resolve(String raw) sync* {
-    var value = raw.replaceAll('\\', '/');
-    const marker = 'artifacts/palantir-bootcamp-videos/';
-    final index = value.toLowerCase().indexOf(marker);
-    if (index >= 0) value = value.substring(index + marker.length);
-    if (p.isAbsolute(value)) {
+    final stripped = WorkspacePaths.stripLegacyArtifactPrefix(raw);
+    final value = WorkspacePaths.toNativeSeparators(stripped);
+    if (WorkspacePaths.isCrossPlatformAbsolute(value)) {
       yield p.normalize(value);
       return;
     }
@@ -205,7 +202,6 @@ class _SubtitleFolder {
     for (final path in paths) {
       final name = p.basenameWithoutExtension(path).toLowerCase();
       (_exact[name] ??= []).add(path);
-      // Delimited prefixes match revisions such as 01-demo-aligned-v6, not 010.
       for (final match in _separator.allMatches(name)) {
         (_variants[name.substring(0, match.start)] ??= []).add(path);
       }

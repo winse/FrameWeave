@@ -28,15 +28,18 @@ void main() {
         'jsonrpc': '2.0',
         'id': 1,
         'method': 'initialize',
-        'params': {},
+        'params': <String, dynamic>{},
       });
-      expect(initialize?['result'], isA<Map>());
+      expect(initialize?['result'], isA<Map<Object?, Object?>>());
       final result = Map<String, dynamic>.from(initialize!['result'] as Map);
       expect(result['protocolVersion'], FrameWeaveMcpServer.protocolVersion);
       expect(result['serverInfo']['name'], 'frameweave-studio');
       expect(result['serverInfo']['title'], 'FrameWeave Studio');
       expect(result['instructions'], contains('frameweave_apply_edit_plan'));
-      expect(result['capabilities'], containsPair('tools', isA<Map>()));
+      expect(
+        result['capabilities'],
+        containsPair('tools', isA<Map<Object?, Object?>>()),
+      );
 
       final toolsResponse = await server.handleRequest({
         'jsonrpc': '2.0',
@@ -79,7 +82,7 @@ void main() {
           'method': 'tools/list',
         });
         final tools = reply!['result']['tools'] as List;
-        expect(tools, hasLength(20));
+        expect(tools, hasLength(23));
         for (final tool in tools) {
           expect(tool['name'], startsWith(prefix));
         }
@@ -130,7 +133,7 @@ void main() {
       'jsonrpc': '2.0',
       'id': 'discover',
       'method': 'server/discover',
-      'params': {},
+      'params': <String, dynamic>{},
     });
     final result = Map<String, dynamic>.from(response!['result'] as Map);
     expect(
@@ -451,8 +454,8 @@ Save the result
           'sourceDurationSeconds': 20,
         },
       ],
-      'annotations': [],
-      'aiRequests': [],
+      'annotations': <Map<String, dynamic>>[],
+      'aiRequests': <Map<String, dynamic>>[],
     },
     'scriptScenes': [
       {

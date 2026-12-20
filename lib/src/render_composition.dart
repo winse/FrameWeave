@@ -16,15 +16,17 @@ String _seconds(double value) => value.toStringAsFixed(6);
 typedef _Box = ({int x, int y, int width, int height});
 
 class _Composition {
-  _Composition(this.job, this.project, this.scratch);
+  _Composition(this.job, this.project, this.scratch, {this.probe});
 
   final _RenderJob job;
   final FrameWeaveTimelineProject project;
   final Directory scratch;
+  final MediaProbe? probe;
   late final output = File(p.join(scratch.path, 'output.mp4'));
   late final _start = job.task.startSeconds!;
   late final _end = job.task.endSeconds!;
-  late final _duration = _seconds(_end - _start);
+  late final _durationSeconds = _end - _start;
+  late final _duration = _seconds(_durationSeconds);
   final _inputs = <String>[];
   final _filters = <String>[];
   final _audio = <String>[];
@@ -137,6 +139,9 @@ class _Composition {
       '-hide_banner',
       '-loglevel',
       'error',
+      '-nostats',
+      '-progress',
+      'pipe:1',
       '-nostdin',
       '-n',
       '-xerror',
@@ -170,7 +175,12 @@ class _Composition {
       p.basename(output.path),
     ];
     try {
-      await job.run('ffmpeg', arguments, scratch: scratch);
+      await job.run(
+        'ffmpeg',
+        arguments,
+        scratch: scratch,
+        totalSeconds: _durationSeconds,
+      );
     } on StateError catch (error) {
       // Older FFmpeg versions predate the -/option syntax. FFmpeg 9 removed
       // the old spelling. Only retry option parsing, never a failed render.
@@ -179,7 +189,12 @@ class _Composition {
       }
       arguments[arguments.indexOf('-/filter_complex')] =
           '-filter_complex_script';
-      await job.run('ffmpeg', arguments, scratch: scratch);
+      await job.run(
+        'ffmpeg',
+        arguments,
+        scratch: scratch,
+        totalSeconds: _durationSeconds,
+      );
     }
   }
 
@@ -210,18 +225,27 @@ class _Composition {
     return _intersection(clip.startSeconds, end);
   }
 
-  String _sourcePath(String raw) {
-    if (raw.trim().isEmpty) return '';
-    var value = _nativePath(raw);
-    final marker = _nativePath('artifacts/palantir-bootcamp-videos/');
-    final index = value.toLowerCase().indexOf(marker.toLowerCase());
-    if (index >= 0) value = value.substring(index + marker.length);
-    return p.normalize(p.join(job.files.root, value));
-  }
+  String _sourcePath(String raw) =>
+      WorkspacePaths.resolveMediaSource(job.files.root, raw);
 
   Future<Map<String, double?>> _streams(String path) async {
     final cached = _probes[path];
     if (cached != null) return cached;
+    if (probe != null) {
+      job.checkCancelled();
+      final info = await probe!.inspect(path);
+      if (info != null) {
+        final streams = <String, double?>{
+          if (info.width > 0 && info.height > 0)
+            'video': info.durationSeconds > 0 ? info.durationSeconds : null,
+          if (info.hasAudio)
+            'audio':
+                info.audioDurationSeconds ??
+                (info.durationSeconds > 0 ? info.durationSeconds : null),
+        };
+        if (streams.isNotEmpty) return _probes[path] = streams;
+      }
+    }
     final response = await job.run('ffprobe', [
       '-v',
       'error',
@@ -233,12 +257,15 @@ class _Composition {
       'json',
       path,
     ], scratch: scratch);
-    final data = jsonDecode(response) as Map;
-    final duration = double.tryParse('${data['format']?['duration']}');
+    final data = jsonDecode(response) as Map<Object?, Object?>;
+    final format = data['format'] as Map<Object?, Object?>?;
+    final duration = double.tryParse('${format?['duration']}');
     final streams = <String, double?>{};
-    for (final stream in data['streams'] as List) {
-      if (stream['disposition']?['attached_pic'] == 1) continue;
-      final kind = stream['codec_type'] as String;
+    for (final rawStream in data['streams'] as List<Object?>) {
+      final stream = rawStream! as Map<Object?, Object?>;
+      final disposition = stream['disposition'] as Map<Object?, Object?>?;
+      if (disposition?['attached_pic'] == 1) continue;
+      final kind = stream['codec_type']! as String;
       streams.putIfAbsent(
         kind,
         () => double.tryParse('${stream['duration']}') ?? duration,

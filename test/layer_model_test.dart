@@ -365,7 +365,10 @@ void main() {
         expect(lesson.metadataExtras['tracks'], 'external field');
         final bytes = await metadata.readAsBytes();
         final server = FrameWeaveMcpServer(StudioRepository(root.path));
-        Future<Map> call(String name, [Map args = const {}]) async {
+        Future<Map<String, dynamic>> call(
+          String name, [
+          Map<String, dynamic> args = const {},
+        ]) async {
           final reply = await server.handleRequest({
             'jsonrpc': '2.0',
             'id': 1,
@@ -381,7 +384,7 @@ void main() {
             isNot(true),
             reason: '${result['content']}',
           );
-          return result['structuredContent'] as Map;
+          return Map<String, dynamic>.from(result['structuredContent'] as Map);
         }
 
         final read = await call('get_course_timeline');

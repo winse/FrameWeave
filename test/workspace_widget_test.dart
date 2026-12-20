@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' show AppExitResponse;
@@ -669,7 +670,11 @@ void main() {
       expect(current(tester).dirty, isFalse);
       await addCard(tester);
       AppExitResponse? discarded;
-      tester.binding.handleRequestAppExit().then((value) => discarded = value);
+      unawaited(
+        tester.binding.handleRequestAppExit().then(
+          (value) => discarded = value,
+        ),
+      );
       await tester.pumpAndSettle();
       await tap(tester, find.text('放弃修改'));
       await _until(tester, () => discarded != null);
@@ -757,9 +762,11 @@ void main() {
       await tester.pump(const Duration(milliseconds: 700));
       // Deletion precedes closing the OS lock. Wait for that close before teardown.
       var unlocked = false;
-      repository.store
-          .locked(metadata, () async {})
-          .then((_) => unlocked = true);
+      unawaited(
+        repository.store
+            .locked(metadata, () async {})
+            .then((_) => unlocked = true),
+      );
       await _until(tester, () => unlocked && !hasDraft());
       expect(metadata.readAsStringSync(), original);
     },

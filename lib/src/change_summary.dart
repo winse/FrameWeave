@@ -6,7 +6,11 @@ class TimelineChangeSummary {
     Map<String, dynamic> after,
   ) {
     if (before == null) {
-      return {'change_count': 0, 'changes': const [], 'headline': '没有可比较的基线。'};
+      return {
+        'change_count': 0,
+        'changes': const <Map<String, dynamic>>[],
+        'headline': '没有可比较的基线。',
+      };
     }
     final changes = <Map<String, dynamic>>[];
     _compareCollection(

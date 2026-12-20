@@ -138,7 +138,9 @@ class WorkspaceStore {
       }
     } finally {
       done.complete();
-      if (identical(_writers[path], done.future)) _writers.remove(path);
+      if (identical(_writers[path], done.future)) {
+        final _ = _writers.remove(path);
+      }
     }
   }
 

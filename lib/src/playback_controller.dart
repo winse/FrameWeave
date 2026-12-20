@@ -16,18 +16,25 @@ class PlaybackController extends ChangeNotifier {
     required double initialPosition,
     this._onEnded,
     PlaybackMedia Function()? createMedia,
+    this.maxIdleVideoDecoders = 1,
+    this.maxIdleAudioDecoders = 2,
   }) : _project = project,
        _createMedia = enablePreview
            ? createMedia ?? MediaKitPlayback.new
            : null,
        _position = initialPosition
            .clamp(0, project().durationSeconds)
-           .toDouble();
+           .toDouble() {
+    _positionNotifier = ValueNotifier<double>(_position);
+  }
 
   final FrameWeaveTimelineProject Function() _project;
   final PlaybackMedia Function()? _createMedia;
   final VoidCallback? _onEnded;
+  final int maxIdleVideoDecoders;
+  final int maxIdleAudioDecoders;
   final _decoders = <_Decoder>{};
+  late final ValueNotifier<double> _positionNotifier;
   Map<FrameWeaveTimelineClip, _Cue> _mix = {};
   _Cue? _master;
   double _cut = 0;
@@ -41,6 +48,8 @@ class PlaybackController extends ChangeNotifier {
   ({double start, double end})? _loop;
 
   double get position => _position;
+  ValueListenable<double> get positionListenable => _positionNotifier;
+  int get liveDecoderCount => _decoders.length;
   bool get playing => _playing;
   String? get error => _error;
   bool get looping => _loop != null;
@@ -63,6 +72,11 @@ class PlaybackController extends ChangeNotifier {
   double get _frameSeconds {
     final fps = _project().fps;
     return 1 / (fps.isFinite && fps > 0 ? fps : 30);
+  }
+
+  void _setPosition(double value) {
+    _position = value;
+    if (!_disposed) _positionNotifier.value = value;
   }
 
   Future<void> initialize() => _locate(_position, play: false, announce: false);
@@ -113,7 +127,7 @@ class PlaybackController extends ChangeNotifier {
     }
     _clock?.cancel();
     final retainFrame = keepFrame && target == _position;
-    _position = target;
+    _setPosition(target);
     _playing = play && target < duration;
     _error = null;
 
@@ -139,6 +153,17 @@ class PlaybackController extends ChangeNotifier {
     );
     _decoders.add(decoder);
     return decoder;
+  }
+
+  _Decoder? _selectSpare(Set<_Decoder> spare, FrameWeaveTimelineClip clip) {
+    _Decoder? fallback;
+    for (final decoder in spare) {
+      if (!decoder.accepts(clip) || decoder.busyOpening) continue;
+      if (decoder.lastPath == clip.path) return decoder;
+      fallback ??= decoder;
+    }
+    if (fallback != null) return fallback;
+    return spare.where((d) => d.accepts(clip)).firstOrNull;
   }
 
   /// Keep a decoder through unrelated cuts, but never share one between
@@ -194,7 +219,7 @@ class PlaybackController extends ChangeNotifier {
       final old = _mix[clip];
       final decoder = old != null && old.decoder.accepts(clip)
           ? old.decoder
-          : spare.where((d) => d.accepts(clip)).firstOrNull ?? _create(clip);
+          : _selectSpare(spare, clip) ?? _create(clip);
       spare.remove(decoder);
       final end = math.min(_mediaEnd(clip), single ? _cut : horizon);
       _cut = math.min(_cut, end);
@@ -228,16 +253,34 @@ class PlaybackController extends ChangeNotifier {
     final opening = _mix.values.where((cue) => !cue.running).toList();
     final continuing = _mix.values.where((cue) => cue.running).toList();
     _master = _chooseMaster(continuing);
+
+    final toPauseInPool = <_Decoder>[];
+    var pooledVideos = 0;
+    var pooledAudios = 0;
     for (final decoder in spare) {
       if (decoder.media is LayerPlaybackMedia) {
-        // Its callbacks are already detached from the mix. An obsolete open
-        // or texture teardown must not delay the next seek.
-        unawaited(_retire(decoder));
+        final limit = decoder.audioOnly
+            ? maxIdleAudioDecoders
+            : maxIdleVideoDecoders;
+        final currentCount = decoder.audioOnly ? pooledAudios : pooledVideos;
+        if (!decoder.busyOpening && currentCount < limit) {
+          if (decoder.audioOnly) {
+            pooledAudios++;
+          } else {
+            pooledVideos++;
+          }
+          toPauseInPool.add(decoder);
+        } else {
+          // Blocked opens or excess idle decoders are detached and disposed
+          // asynchronously without delaying the next seek.
+          unawaited(_retire(decoder));
+        }
       } else {
-        await decoder.run(decoder.media.pause);
+        toPauseInPool.add(decoder);
       }
     }
     await Future.wait([
+      for (final decoder in toPauseInPool) decoder.run(decoder.media.pause),
       for (final cue in continuing)
         cue.decoder.run(() async {
           if (_current(cue)) await cue.decoder.configure(cue.gain);
@@ -288,11 +331,17 @@ class PlaybackController extends ChangeNotifier {
     final frame = position == _project().durationSeconds
         ? math.max(cue.clip.startSeconds, position - _frameSeconds)
         : position;
-    await media.cue(cue.path, cue.source(frame), cue.source(cue.end), (
-      message,
-    ) {
-      if (_current(cue)) _fail(_revision, message);
-    });
+    cue.decoder.busyOpening = true;
+    try {
+      await media.cue(cue.path, cue.source(frame), cue.source(cue.end), (
+        message,
+      ) {
+        if (_current(cue)) _fail(_revision, message);
+      });
+      cue.decoder.lastPath = cue.path;
+    } finally {
+      cue.decoder.busyOpening = false;
+    }
   });
 
   // Use one native clock: keep it while possible, then prefer the longest
@@ -325,6 +374,28 @@ class PlaybackController extends ChangeNotifier {
     );
   });
 
+  bool _crossedVisualOverlayBoundary(double from, double to) {
+    final project = _project();
+    for (final clip in project.clips) {
+      if (clip.hidden ||
+          clip.kind == FrameWeaveTimelineAssetKind.video ||
+          clip.kind == FrameWeaveTimelineAssetKind.audio) {
+        continue;
+      }
+      if (clip.isVisibleAt(from) != clip.isVisibleAt(to) ||
+          (clip.startSeconds > from && clip.startSeconds <= to)) {
+        return true;
+      }
+    }
+    for (final annotation in project.annotations) {
+      if (annotation.isVisibleAt(from) != annotation.isVisibleAt(to) ||
+          (annotation.startSeconds > from && annotation.startSeconds <= to)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   void _advance(double value) {
     if (!_playing) return;
     if (value >= _cut) {
@@ -332,8 +403,11 @@ class PlaybackController extends ChangeNotifier {
       unawaited(_locate(_cut, play: true, carry: true));
       if (ended && !_disposed) _onEnded?.call();
     } else if (value > _position) {
-      _position = value;
-      notifyListeners();
+      final previous = _position;
+      _setPosition(value);
+      if (_crossedVisualOverlayBoundary(previous, value)) {
+        notifyListeners();
+      }
     }
   }
 
@@ -366,6 +440,7 @@ class PlaybackController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _release();
+    _positionNotifier.dispose();
     super.dispose();
   }
 }
@@ -406,6 +481,8 @@ class _Decoder {
   _Decoder(this.media, {required this.audioOnly});
   final PlaybackMedia media;
   final bool audioOnly;
+  bool busyOpening = false;
+  String? lastPath;
   double? _gain;
   Future<void> _tail = Future.value();
 

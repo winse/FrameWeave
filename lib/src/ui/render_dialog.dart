@@ -57,7 +57,7 @@ class _RenderDialogState extends State<RenderDialog> {
   void initState() {
     super.initState();
     _range(widget.start ?? 0, widget.end ?? _duration);
-    _refresh();
+    unawaited(_refresh());
   }
 
   void _range(double start, double end) {
@@ -84,7 +84,7 @@ class _RenderDialogState extends State<RenderDialog> {
       if (!mounted || generation != _generation) return;
       setState(() => _tasks = tasks);
       if (tasks.any(_active)) {
-        _poll = Timer(const Duration(milliseconds: 600), _refresh);
+        _poll = Timer(const Duration(milliseconds: 500), _refresh);
       }
     } catch (error) {
       if (mounted && generation == _generation) {
@@ -185,8 +185,12 @@ class _RenderDialogState extends State<RenderDialog> {
   }
 
   Widget _task(PreviewRenderTask task) {
+    final progress = task.progress;
+    final pct = task.status == 'running' && progress != null && progress > 0
+        ? ' (${(progress * 100).round()}%)'
+        : '';
     final status = switch (task.status) {
-      'running' => '渲染中',
+      'running' => '渲染中$pct',
       'queued' => '排队中',
       'failed' => '失败',
       'completed' => '已完成',
@@ -199,12 +203,23 @@ class _RenderDialogState extends State<RenderDialog> {
         '$status   ${timecode(task.startSeconds ?? 0)} – ${timecode(task.endSeconds ?? _duration)}'
         '${task.burnSubtitles ? ' · 字幕' : ''}${task.includeAnnotations ? ' · 标注' : ''}',
       ),
-      subtitle: SelectableText(
-        task.error ?? task.outputPath,
-        style: TextStyle(
-          fontSize: 12,
-          color: task.error == null ? Colors.white60 : Colors.orange,
-        ),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (task.status == 'running' && progress != null && progress > 0)
+            Padding(
+              padding: const EdgeInsets.only(top: 4, bottom: 4),
+              child: LinearProgressIndicator(value: progress),
+            ),
+          SelectableText(
+            task.error ?? task.outputPath,
+            style: TextStyle(
+              fontSize: 12,
+              color: task.error == null ? Colors.white60 : Colors.orange,
+            ),
+          ),
+        ],
       ),
       trailing: _active(task)
           ? TextButton(
@@ -224,6 +239,14 @@ class _RenderDialogState extends State<RenderDialog> {
   @override
   Widget build(BuildContext context) {
     final scene = widget.scene;
+    final activeTasks = _tasks.where(_active).toList();
+    final runningWithProgress = activeTasks
+        .where((t) => t.status == 'running' && (t.progress ?? 0) > 0)
+        .toList();
+    final aggregateProgress = runningWithProgress.isEmpty
+        ? null
+        : runningWithProgress.map((t) => t.progress!).reduce((a, b) => a + b) /
+              runningWithProgress.length;
     return AlertDialog(
       title: Text(widget.candidate == null ? '渲染本课预览' : '渲染候选 · 不改动本课'),
       content: SizedBox(
@@ -299,7 +322,8 @@ class _RenderDialogState extends State<RenderDialog> {
                 ),
               ],
             ),
-            if (_tasks.any(_active)) const LinearProgressIndicator(),
+            if (activeTasks.isNotEmpty)
+              LinearProgressIndicator(value: aggregateProgress),
             Expanded(
               child: ListView.separated(
                 itemCount: _tasks.length,
@@ -339,12 +363,12 @@ class _RenderedVideoState extends State<_RenderedVideo> {
   @override
   void initState() {
     super.initState();
-    _player.open(Media(widget.path));
+    unawaited(_player.open(Media(widget.path)));
   }
 
   @override
   void dispose() {
-    _player.dispose();
+    unawaited(_player.dispose());
     super.dispose();
   }
 
