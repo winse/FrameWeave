@@ -129,7 +129,14 @@ class WorkspacePaths {
     if (cwd.isNotEmpty) {
       searchDirs.addAll([p.join(cwd, 'bin'), p.join(cwd, 'ffmpeg')]);
     }
-    final systemPath = env['PATH'] ?? '';
+    final systemPath =
+        env['PATH'] ??
+        env['Path'] ??
+        env.entries
+            .where((e) => e.key.toLowerCase() == 'path')
+            .map((e) => e.value)
+            .firstOrNull ??
+        '';
     for (final entry in systemPath.split(Platform.isWindows ? ';' : ':')) {
       final clean = entry.trim().replaceAll('"', '');
       if (clean.isNotEmpty) searchDirs.add(clean);

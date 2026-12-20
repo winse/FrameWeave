@@ -382,41 +382,64 @@ class _RenderJob {
     );
     _process = process;
     const decoder = Utf8Decoder(allowMalformed: true);
+    var initialPidSaved = false;
     final Future<String> stdout;
     if (encoding && totalSeconds != null && totalSeconds > 0) {
       var lastSavedProgress = task.progress ?? 0.0;
-      var lastSavedAt = DateTime.fromMillisecondsSinceEpoch(0);
+      var lastSavedAt = DateTime.now();
+      Future<void>? pendingProgressSave;
       stdout = () async {
-        await for (final line
-            in process.stdout
-                .transform(decoder)
-                .transform(const LineSplitter())) {
-          int? micros;
-          if (line.startsWith('out_time_us=')) {
-            micros = int.tryParse(line.substring('out_time_us='.length).trim());
-          } else if (line.startsWith('out_time_ms=')) {
-            micros = int.tryParse(line.substring('out_time_ms='.length).trim());
-          }
-          if (micros != null && micros >= 0) {
-            final ratio = (micros / (totalSeconds * 1000000.0)).clamp(
-              0.0,
-              0.99,
-            );
-            if (ratio > (task.progress ?? 0.0)) {
-              task.progress = ratio;
-              final now = DateTime.now();
-              if (ratio - lastSavedProgress >= 0.02 &&
-                  now.difference(lastSavedAt) >=
-                      const Duration(milliseconds: 500)) {
-                lastSavedProgress = ratio;
-                lastSavedAt = now;
-                unawaited(
-                  files.save(task).catchError((Object _) {
-                    // Best-effort live progress checkpointing.
-                  }),
-                );
+        try {
+          await for (final line
+              in process.stdout
+                  .transform(decoder)
+                  .transform(const LineSplitter())) {
+            int? micros;
+            if (line.startsWith('out_time_us=')) {
+              micros = int.tryParse(
+                line.substring('out_time_us='.length).trim(),
+              );
+            } else if (line.startsWith('out_time_ms=')) {
+              micros = int.tryParse(
+                line.substring('out_time_ms='.length).trim(),
+              );
+            }
+            if (micros != null && micros >= 0) {
+              final ratio = (micros / (totalSeconds * 1000000.0)).clamp(
+                0.0,
+                0.99,
+              );
+              if (ratio > (task.progress ?? 0.0)) {
+                task.progress = ratio;
+                final now = DateTime.now();
+                if (initialPidSaved &&
+                    pendingProgressSave == null &&
+                    !_cancelled &&
+                    task.processId != null &&
+                    ratio - lastSavedProgress >= 0.02 &&
+                    now.difference(lastSavedAt) >=
+                        const Duration(milliseconds: 500)) {
+                  lastSavedProgress = ratio;
+                  lastSavedAt = now;
+                  late final Future<void> currentSave;
+                  currentSave = files
+                      .save(task)
+                      .catchError((Object _) {
+                        // Best-effort live progress checkpointing.
+                      })
+                      .whenComplete(() {
+                        if (identical(pendingProgressSave, currentSave)) {
+                          pendingProgressSave = null;
+                        }
+                      });
+                  pendingProgressSave = currentSave;
+                }
               }
             }
+          }
+        } finally {
+          if (pendingProgressSave != null) {
+            await pendingProgressSave;
           }
         }
         return '';
@@ -447,6 +470,7 @@ class _RenderJob {
         task.processId = process.pid;
         try {
           await files.save(task);
+          initialPidSaved = true;
         } catch (_) {
           process.kill();
           await process.exitCode;

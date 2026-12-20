@@ -563,7 +563,7 @@ void main() {
         jsonEncode({
           'timeline': {
             'schemaVersion': 3,
-            'durationSeconds': 1.5,
+            'durationSeconds': 3.0,
             'canvasWidth': 320,
             'canvasHeight': 180,
             'fps': 12,
@@ -580,7 +580,7 @@ void main() {
                 'kind': 'text',
                 'trackId': 'layer-text-1',
                 'startSeconds': 0,
-                'durationSeconds': 1.5,
+                'durationSeconds': 3.0,
               },
             ],
           },
