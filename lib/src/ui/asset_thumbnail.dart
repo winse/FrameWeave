@@ -10,6 +10,7 @@ import 'package:path/path.dart' as p;
 
 import '../repository.dart';
 import '../timeline_models.dart';
+import '../workspace_paths.dart';
 import 'common.dart';
 
 class AssetThumbnail extends StatelessWidget {
@@ -79,8 +80,6 @@ class _PreviewState extends State<_Preview> {
     super.dispose();
   }
 
-  // The whole browser is one inspector list item. Only decode rows intersecting
-  // its viewport, and drop their own image handles when they leave it.
   void _schedule() {
     if (_scheduled) return;
     _scheduled = true;
@@ -193,13 +192,14 @@ class _Thumbnails {
         codec.dispose();
       }
     } on Exception {
-      // Invalid image, unavailable ffmpeg or unsupported stream: keep the icon.
       return null;
     }
   }
 
   static Future<ui.ImmutableBuffer?> _videoFrame(String path) async {
-    final process = await Process.start('ffmpeg', [
+    final ffmpeg =
+        WorkspacePaths.tryResolveMediaExecutable('ffmpeg') ?? 'ffmpeg';
+    final process = await Process.start(ffmpeg, [
       '-nostdin',
       '-v',
       'error',

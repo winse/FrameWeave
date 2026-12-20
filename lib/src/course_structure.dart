@@ -1,3 +1,5 @@
+import 'json_utils.dart';
+
 class StudioSubtitleCue {
   const StudioSubtitleCue({
     required this.id,
@@ -141,25 +143,29 @@ class StudioCourseStructure {
     Map<String, dynamic> metadata, {
     required double durationSeconds,
   }) {
-    final rawParts = _asList(metadata['scriptParts']);
-    final rawScenes = _asList(metadata['scriptScenes']);
-    final rawAlignment = _asList(_asMap(metadata['alignmentReview'])['scenes']);
-    final rawIssues = _asList(metadata['reviewIssues']);
+    final rawParts = asJsonList(metadata['scriptParts']);
+    final rawScenes = asJsonList(metadata['scriptScenes']);
+    final rawAlignment = asJsonList(
+      asJsonMap(metadata['alignmentReview'])['scenes'],
+    );
+    final rawIssues = asJsonList(metadata['reviewIssues']);
 
     final parts =
         rawParts
             .map((value) {
-              final map = _asMap(value);
+              final map = asJsonMap(value);
               return StudioPart(
-                id: _asString(map['id']),
-                number: _asInt(map['number']),
-                title: _asString(map['title'], fallback: '未命名 Part'),
-                sceneIds: _asList(map['sceneIds'])
-                    .map(_asString)
+                id: asTrimmedString(map['id']),
+                number: asInt(map['number']),
+                title: cleanLegacyMojibake(
+                  asTrimmedString(map['title'], fallback: '未命名 Part'),
+                ),
+                sceneIds: asJsonList(map['sceneIds'])
+                    .map(asTrimmedString)
                     .where((id) => id.isNotEmpty)
                     .toList(),
-                pauseAfterSeconds: _asDouble(map['pauseAfterSeconds']),
-                transition: _asString(map['transition']),
+                pauseAfterSeconds: asDouble(map['pauseAfterSeconds']),
+                transition: asTrimmedString(map['transition']),
               );
             })
             .where((part) => part.id.isNotEmpty || part.sceneIds.isNotEmpty)
@@ -168,24 +174,24 @@ class StudioCourseStructure {
 
     final alignmentById = <String, Map<String, dynamic>>{};
     for (final value in rawAlignment) {
-      final map = _asMap(value);
-      final id = _asString(map['sceneId']);
+      final map = asJsonMap(value);
+      final id = asTrimmedString(map['sceneId']);
       if (id.isNotEmpty) alignmentById[id] = map;
     }
 
     final issues = rawIssues
         .map((value) {
-          final map = _asMap(value);
+          final map = asJsonMap(value);
           return StudioReviewIssue(
-            id: _asString(map['id']),
-            sceneId: _asString(map['sceneId']),
-            title: _asString(map['title'], fallback: '未命名审核问题'),
-            description: _asString(map['description']),
-            kind: _asString(map['kind']),
-            severity: _asString(map['severity']),
-            status: _asString(map['status']),
-            startSeconds: _asDouble(map['startSeconds']),
-            endSeconds: _asDouble(map['endSeconds']),
+            id: asTrimmedString(map['id']),
+            sceneId: asTrimmedString(map['sceneId']),
+            title: asTrimmedString(map['title'], fallback: '未命名审核问题'),
+            description: asTrimmedString(map['description']),
+            kind: asTrimmedString(map['kind']),
+            severity: asTrimmedString(map['severity']),
+            status: asTrimmedString(map['status']),
+            startSeconds: asDouble(map['startSeconds']),
+            endSeconds: asDouble(map['endSeconds']),
           );
         })
         .where((issue) => issue.id.isNotEmpty)
@@ -193,13 +199,13 @@ class StudioCourseStructure {
 
     final sceneMaps = <String, Map<String, dynamic>>{};
     for (final value in rawScenes) {
-      final map = _asMap(value);
-      final id = _asString(map['id']);
+      final map = asJsonMap(value);
+      final id = asTrimmedString(map['id']);
       if (id.isNotEmpty) sceneMaps[id] = map;
     }
     for (final value in rawAlignment) {
-      final map = _asMap(value);
-      final id = _asString(map['sceneId']);
+      final map = asJsonMap(value);
+      final id = asTrimmedString(map['sceneId']);
       if (id.isNotEmpty) {
         sceneMaps.putIfAbsent(id, () => <String, dynamic>{'id': id});
       }
@@ -207,11 +213,11 @@ class StudioCourseStructure {
 
     final orderedIds = sceneMaps.keys.toList()
       ..sort((a, b) {
-        final aNumber = _asInt(
+        final aNumber = asInt(
           sceneMaps[a]!['number'],
           fallback: _sceneNumber(a),
         );
-        final bNumber = _asInt(
+        final bNumber = asInt(
           sceneMaps[b]!['number'],
           fallback: _sceneNumber(b),
         );
@@ -230,12 +236,12 @@ class StudioCourseStructure {
         orElse: () =>
             const StudioPart(id: '', number: 0, title: '', sceneIds: []),
       );
-      final target = _asDouble(script['durationTargetSeconds']);
+      final target = asDouble(script['durationTargetSeconds']);
       final start = alignment.containsKey('startSeconds')
-          ? _asDouble(alignment['startSeconds'])
+          ? asDouble(alignment['startSeconds'])
           : cursor;
       final end = alignment.containsKey('endSeconds')
-          ? _asDouble(alignment['endSeconds'])
+          ? asDouble(alignment['endSeconds'])
           : start + (target > 0 ? target : 0);
       final boundedEnd = end > start ? end : start + (target > 0 ? target : 0);
       final issueIds = issues
@@ -245,20 +251,24 @@ class StudioCourseStructure {
       scenes.add(
         StudioScene(
           id: id,
-          number: _asInt(script['number'], fallback: _sceneNumber(id)),
-          title: _asString(script['title'], fallback: id),
+          number: asInt(script['number'], fallback: _sceneNumber(id)),
+          title: cleanLegacyMojibake(
+            asTrimmedString(script['title'], fallback: id),
+          ),
           startSeconds: start.clamp(0.0, limit),
           endSeconds: boundedEnd.clamp(0.0, limit),
-          partId: _asString(script['partId'], fallback: part.id),
-          partNumber: _asInt(script['partNumber'], fallback: part.number),
-          partTitle: _asString(script['partTitle'], fallback: part.title),
-          objective: _asString(script['objective']),
-          visualAnchor: _asString(script['visualAnchor']),
-          narration: _asString(script['narration']),
-          subtitleHighlights: _asStringList(script['subtitleHighlights']),
-          checks: _asStringList(script['checks']),
-          reviewStatus: _asString(alignment['reviewStatus']),
-          reviewSummary: _asString(alignment['reviewSummary']),
+          partId: asTrimmedString(script['partId'], fallback: part.id),
+          partNumber: asInt(script['partNumber'], fallback: part.number),
+          partTitle: cleanLegacyMojibake(
+            asTrimmedString(script['partTitle'], fallback: part.title),
+          ),
+          objective: asTrimmedString(script['objective']),
+          visualAnchor: asTrimmedString(script['visualAnchor']),
+          narration: asTrimmedString(script['narration']),
+          subtitleHighlights: asStringList(script['subtitleHighlights']),
+          checks: asStringList(script['checks']),
+          reviewStatus: asTrimmedString(alignment['reviewStatus']),
+          reviewSummary: asTrimmedString(alignment['reviewSummary']),
           issueIds: issueIds,
           reviewIssueCount: issueIds.length,
         ),
@@ -362,21 +372,3 @@ int _sceneNumber(String id) =>
     int.tryParse(RegExp(r'(\d+)$').firstMatch(id)?.group(1) ?? '') ?? 0;
 
 double mathMax(double a, double b) => a > b ? a : b;
-
-Map<String, dynamic> _asMap(Object? value) =>
-    value is Map ? Map<String, dynamic>.from(value) : <String, dynamic>{};
-
-List<Object?> _asList(Object? value) =>
-    value is List ? List<Object?>.from(value) : const [];
-
-List<String> _asStringList(Object? value) =>
-    _asList(value).map(_asString).where((item) => item.isNotEmpty).toList();
-
-String _asString(Object? value, {String fallback = ''}) =>
-    value is String && value.trim().isNotEmpty ? value.trim() : fallback;
-
-int _asInt(Object? value, {int fallback = 0}) =>
-    value is num ? value.toInt() : int.tryParse('$value') ?? fallback;
-
-double _asDouble(Object? value, {double fallback = 0}) =>
-    value is num ? value.toDouble() : double.tryParse('$value') ?? fallback;

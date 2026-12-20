@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'workspace_paths.dart';
+
 /// Probed media attributes, never project defaults.
 class MediaInfo {
   const MediaInfo({
@@ -60,7 +62,6 @@ class MediaProbe {
       return cached.info;
     }
 
-    // Share an in-flight probe too, but allow a retry after a transient failure.
     final pending = _inspectFile(absolute);
     _cache[key] = (size: stat.size, modified: stat.modified, info: pending);
     final info = await pending;
@@ -71,10 +72,12 @@ class MediaProbe {
   }
 
   Future<MediaInfo?> _inspectFile(String path) async {
+    final binary =
+        WorkspacePaths.tryResolveMediaExecutable(executable) ?? executable;
     Process? running;
     var expired = false;
     Future<MediaInfo?> run() async {
-      final process = await Process.start(executable, [
+      final process = await Process.start(binary, [
         '-v',
         'error',
         '-protocol_whitelist',
@@ -95,10 +98,10 @@ class MediaProbe {
       final result = await Future.wait<Object?>([
         process.exitCode,
         process.stdout.transform(utf8.decoder).join(),
-        process.stderr.drain(),
+        process.stderr.drain<void>(),
       ]);
       if (result.first != 0) return null;
-      return _decode(jsonDecode(result[1] as String));
+      return _decode(jsonDecode(result[1]! as String));
     }
 
     try {
@@ -132,7 +135,6 @@ class MediaProbe {
     }
     if (video == null && audio == null) return null;
     final format = data['format'];
-    // A trailing audio stream must not make a video clip longer than its frames.
     var duration = _positive((video ?? audio)?['duration']);
     if (duration == 0 && format is Map) {
       duration = _positive(format['duration']);
