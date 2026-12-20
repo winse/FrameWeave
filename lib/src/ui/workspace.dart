@@ -51,7 +51,10 @@ class _StudioShellState extends State<StudioShell> {
       widget.repository ?? StudioRepository(StudioRepository.resolveRoot());
   late final _layout = StudioLayout(widget.layoutFile);
   late final _reviews = ReviewQueue(_repository);
-  late final _renders = PreviewRenderService(_repository.rootPath);
+  late final _renders = PreviewRenderService(
+    _repository.rootPath,
+    probe: _repository.probe,
+  );
   late final AppLifecycleListener _lifecycle;
   final _timers = <StudioLesson, Timer>{};
   final _offered = <StudioLesson>{};
@@ -78,7 +81,7 @@ class _StudioShellState extends State<StudioShell> {
   void initState() {
     super.initState();
     _lifecycle = AppLifecycleListener(onExitRequested: _requestExit);
-    _load();
+    unawaited(_load());
   }
 
   @override
@@ -152,7 +155,7 @@ class _StudioShellState extends State<StudioShell> {
         _lessons = lessons;
         _scene = lessons.first.sceneAt(0);
       });
-      _offerDrafts(lessons.first);
+      unawaited(_offerDrafts(lessons.first));
     } catch (error) {
       if (mounted) setState(() => _error = '$error');
     }
@@ -175,7 +178,7 @@ class _StudioShellState extends State<StudioShell> {
       _seekRevision++;
       _notice = null;
     });
-    _offerDrafts(lesson);
+    unawaited(_offerDrafts(lesson));
   }
 
   void _selectScene(int index, String id) {
@@ -473,7 +476,11 @@ class _StudioShellState extends State<StudioShell> {
   Future<void> _review(StudioLesson lesson) async {
     final entries = await _reviews.entries(lesson);
     if (!mounted) return;
-    final entry = await chooseReview(context, entries);
+    final entry = await chooseReview(
+      context,
+      entries,
+      readErrors: lesson.reviewReadErrors,
+    );
     if (!mounted || entry == null) return;
     final plan = entry.plan;
     final pending = entry.status == 'pending';

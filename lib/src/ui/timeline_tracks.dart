@@ -119,7 +119,7 @@ class TimelineTracksState extends State<TimelineTracks> {
   @override
   void initState() {
     super.initState();
-    widget.playback.addListener(_revealPosition);
+    widget.playback.positionListenable.addListener(_revealPosition);
     _revealAfterLayout();
   }
 
@@ -127,8 +127,8 @@ class TimelineTracksState extends State<TimelineTracks> {
   void didUpdateWidget(covariant TimelineTracks oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.playback != oldWidget.playback) {
-      oldWidget.playback.removeListener(_revealPosition);
-      widget.playback.addListener(_revealPosition);
+      oldWidget.playback.positionListenable.removeListener(_revealPosition);
+      widget.playback.positionListenable.addListener(_revealPosition);
       if (widget.lesson.hasDuration != oldWidget.lesson.hasDuration) {
         _zoom = null;
       }
@@ -142,7 +142,7 @@ class TimelineTracksState extends State<TimelineTracks> {
 
   @override
   void dispose() {
-    widget.playback.removeListener(_revealPosition);
+    widget.playback.positionListenable.removeListener(_revealPosition);
     _scroll.dispose();
     _trackScroll.dispose();
     _dropX.dispose();

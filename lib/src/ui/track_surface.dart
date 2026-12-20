@@ -295,7 +295,7 @@ extension _TrackSurface on TimelineTracksState {
                   ? const SizedBox.expand()
                   : ColoredBox(
                       color: const Color(0x33ffc76f),
-                      child: ValueListenableBuilder(
+                      child: ValueListenableBuilder<double>(
                         valueListenable: _dropX,
                         builder: (_, x, _) => Stack(
                           children: [
