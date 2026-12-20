@@ -5,6 +5,8 @@ import 'dart:math' as math;
 
 import 'change_summary.dart';
 import 'edit_plans.dart';
+import 'json_utils.dart';
+import 'mcp_schemas.dart';
 import 'render_tasks.dart';
 import 'repository.dart';
 import 'studio_identity.dart';
@@ -17,22 +19,20 @@ import 'timeline_models.dart';
 /// editor, make a safe edit plan, commit it, and let the editor reload it.
 class FrameWeaveMcpServer {
   FrameWeaveMcpServer(this.repository, {bool legacyToolNames = false})
-    : _prefix = legacyToolNames ? _legacyPrefix : _toolPrefix;
+    : _prefix = legacyToolNames ? mcpLegacyToolPrefix : mcpToolPrefix;
 
-  static const _toolPrefix = 'frameweave_';
-  static const _legacyPrefix = 'bootcamp_';
   final String _prefix;
 
   // Advertise only one namespace per host. Both spellings share validation,
   // operation IDs, review records and persistence through the same dispatcher.
-  late final _advertisedTools = _prefix == _toolPrefix
-      ? _toolDefinitions
+  late final _advertisedTools = _prefix == mcpToolPrefix
+      ? mcpToolDefinitions
       : [
-          for (final tool in _toolDefinitions)
+          for (final tool in mcpToolDefinitions)
             {
               ...tool,
               'name': (tool['name'] as String).replaceFirst(
-                _toolPrefix,
+                mcpToolPrefix,
                 _prefix,
               ),
             },
@@ -55,6 +55,7 @@ class FrameWeaveMcpServer {
   final _plans = <String, EditPlan>{};
   late final PreviewRenderService _renderService = PreviewRenderService(
     repository.rootPath,
+    probe: repository.probe,
   );
   List<StudioLesson>? _lessons;
   final Map<String, Map<String, dynamic>> _baselines = {};
@@ -74,7 +75,7 @@ class FrameWeaveMcpServer {
         if (decoded is! Map) {
           throw const FormatException('MCP request must be a JSON object');
         }
-        request = _asMap(decoded);
+        request = asJsonMap(decoded);
       } catch (error) {
         await _writeResponse(
           sink,
@@ -91,9 +92,9 @@ class FrameWeaveMcpServer {
   Future<Map<String, dynamic>?> handleRequest(
     Map<String, dynamic> request,
   ) async {
-    final method = _asString(request['method']);
+    final method = asNonBlankString(request['method']);
     final id = request['id'];
-    final params = _asMap(request['params']);
+    final params = asJsonMap(request['params']);
 
     if (method.isEmpty) {
       return _errorResponse(id, -32600, 'Request method is required');
@@ -103,14 +104,14 @@ class FrameWeaveMcpServer {
     try {
       switch (method) {
         case 'initialize':
-          final requestedVersion = _asString(params['protocolVersion']);
+          final requestedVersion = asNonBlankString(params['protocolVersion']);
           final negotiatedVersion =
               supportedProtocolVersions.contains(requestedVersion)
               ? requestedVersion
               : protocolVersion;
           return _successResponse(id, {
             'protocolVersion': negotiatedVersion,
-            'capabilities': {'tools': {}},
+            'capabilities': {'tools': <String, dynamic>{}},
             'serverInfo': _serverInfo,
             'instructions': _instructions,
           });
@@ -137,11 +138,11 @@ class FrameWeaveMcpServer {
 
   Future<Map<String, dynamic>> _callTool(Map<String, dynamic> params) async {
     try {
-      final requested = _asString(params['name']);
-      final name = requested.startsWith(_legacyPrefix)
-          ? requested.replaceFirst(_legacyPrefix, _toolPrefix)
+      final requested = asNonBlankString(params['name']);
+      final name = requested.startsWith(mcpLegacyToolPrefix)
+          ? requested.replaceFirst(mcpLegacyToolPrefix, mcpToolPrefix)
           : requested;
-      final tool = _toolDefinitions.firstWhere(
+      final tool = mcpToolDefinitions.firstWhere(
         (tool) => tool['name'] == name,
         orElse: () => throw ArgumentError('Unknown MCP tool $name'),
       );
@@ -149,7 +150,11 @@ class FrameWeaveMcpServer {
           ? params['arguments']
           : const <String, dynamic>{};
       if (arguments is! Map) throw ArgumentError('arguments must be an object');
-      _validateFields(arguments, tool['inputSchema'] as Map, 'arguments');
+      validateMcpFields(
+        arguments,
+        tool['inputSchema'] as Map<Object?, Object?>,
+        'arguments',
+      );
       final result = await _dispatchTool(
         name,
         Map<String, dynamic>.from(arguments),
@@ -192,6 +197,9 @@ class FrameWeaveMcpServer {
       case 'frameweave_apply_edit_plan':
       case 'frameweave_trim_clip':
       case 'frameweave_add_image_overlay':
+      case 'frameweave_add_text_clip':
+      case 'frameweave_set_mix_volume':
+      case 'frameweave_move_clips_to_track':
       case 'frameweave_create_annotation':
       case 'frameweave_update_annotation':
       case 'frameweave_delete_annotation':
@@ -220,8 +228,8 @@ class FrameWeaveMcpServer {
     Map<String, dynamic> arguments,
   ) async {
     final lessons = await _ensureLessons();
-    final query = _asString(arguments['query']).toLowerCase();
-    final limit = math.max(1, _asInt(arguments['limit'], fallback: 100));
+    final query = asNonBlankString(arguments['query']).toLowerCase();
+    final limit = math.max(1, asInt(arguments['limit'], fallback: 100));
     final filtered = lessons
         .where((lesson) {
           if (query.isEmpty) return true;
@@ -241,7 +249,7 @@ class FrameWeaveMcpServer {
     Map<String, dynamic> arguments,
   ) async {
     final lesson = await _requireLesson(arguments['lesson']);
-    final includeAssets = _asBool(arguments['include_assets'], fallback: true);
+    final includeAssets = asBool(arguments['include_assets'], fallback: true);
     return {
       'lesson': _lessonSummary(lesson),
       'timeline': lesson.timeline.toJson(),
@@ -254,6 +262,10 @@ class FrameWeaveMcpServer {
         'clip_trim':
             'Use ${_prefix}trim_clip or an edit plan. Times are seconds on the '
             'course timeline.',
+        'multitrack':
+            'Use ${_prefix}add_text_clip, ${_prefix}add_image_overlay, '
+            '${_prefix}set_mix_volume and ${_prefix}move_clips_to_track to '
+            'target specific layers or allocate free tracks.',
         'annotation':
             'Use normalized x, y, width and height values between 0 and 1.',
         'commit': _instructions,
@@ -265,9 +277,9 @@ class FrameWeaveMcpServer {
     Map<String, dynamic> arguments,
   ) async {
     final lesson = await _requireLesson(arguments['lesson']);
-    final query = _asString(arguments['query']).toLowerCase();
-    final kind = _asString(arguments['kind']).toLowerCase();
-    final existingOnly = _asBool(arguments['existing_only'], fallback: true);
+    final query = asNonBlankString(arguments['query']).toLowerCase();
+    final kind = asNonBlankString(arguments['kind']).toLowerCase();
+    final existingOnly = asBool(arguments['existing_only'], fallback: true);
     final assets = lesson.assets.where((asset) {
       if (existingOnly && !asset.exists) return false;
       if (kind.isNotEmpty && asset.kind.name != kind) return false;
@@ -286,10 +298,10 @@ class FrameWeaveMcpServer {
     Map<String, dynamic> arguments,
   ) async {
     final lesson = await _requireLesson(arguments['lesson']);
-    final query = _asString(arguments['query']).trim();
+    final query = asTrimmedString(arguments['query']);
     if (query.isEmpty) throw ArgumentError('query must not be empty');
-    final caseSensitive = _asBool(arguments['case_sensitive']);
-    final limit = math.max(1, _asInt(arguments['limit'], fallback: 20));
+    final caseSensitive = asBool(arguments['case_sensitive']);
+    final limit = math.max(1, asInt(arguments['limit'], fallback: 20));
     final cues = await repository.transcripts.cuesFor(lesson);
     final normalizedQuery = caseSensitive ? query : query.toLowerCase();
     final matches = <Map<String, dynamic>>[];
@@ -346,9 +358,9 @@ class FrameWeaveMcpServer {
     Map<String, dynamic> arguments,
   ) async {
     final lesson = await _requireLesson(arguments['lesson']);
-    final query = _asString(arguments['query']).trim();
+    final query = asTrimmedString(arguments['query']);
     if (query.isEmpty) throw ArgumentError('query must not be empty');
-    final limit = math.max(1, _asInt(arguments['limit'], fallback: 10));
+    final limit = math.max(1, asInt(arguments['limit'], fallback: 10));
     final cues = await repository.transcripts.cuesFor(lesson);
     final tokens = _tokens(query);
     final candidates = <Map<String, dynamic>>[];
@@ -363,7 +375,7 @@ class FrameWeaveMcpServer {
       if (score <= 0) continue;
       candidates.add({
         'start_seconds': index > 0
-            ? math.max(0, cues[index - 1].startSeconds)
+            ? math.max(0.0, cues[index - 1].startSeconds)
             : cue.startSeconds,
         'end_seconds': index + 1 < cues.length
             ? cues[index + 1].endSeconds
@@ -413,6 +425,8 @@ class FrameWeaveMcpServer {
       'lesson': _lessonSummary(lesson),
       'disk_revision': disk.revision,
       'session_stale': disk.revision != lesson.baseRevision,
+      if (lesson.reviewReadErrors.isNotEmpty)
+        'corrupt_files': List<String>.unmodifiable(lesson.reviewReadErrors),
       'plans': [
         for (final entry in entries)
           {
@@ -452,12 +466,13 @@ class FrameWeaveMcpServer {
       if (!plan.appliedTo(lesson)) plan.checkBase(lesson);
     } else {
       final operations = batch
-          ? (arguments['operations'] as List).map(_asMap).toList()
+          ? (arguments['operations'] as List<Object?>).map(asJsonMap).toList()
           : [
               {
-                'type': name.substring(_toolPrefix.length),
+                'type': name.substring(mcpToolPrefix.length),
                 for (final entry in arguments.entries)
-                  if (!_editOptions.contains(entry.key)) entry.key: entry.value,
+                  if (!mcpEditOptions.contains(entry.key))
+                    entry.key: entry.value,
               },
             ];
       final preview = EditPlan.preview(
@@ -501,7 +516,7 @@ class FrameWeaveMcpServer {
       'operation_id': plan.operationId,
       'submitted': submit,
       'replayed': replayed,
-      'operations': replayed ? const [] : plan.results,
+      'operations': replayed ? const <Map<String, dynamic>>[] : plan.results,
       'changes': diff,
       if (batch) ...{
         'before': before,
@@ -597,8 +612,8 @@ class FrameWeaveMcpServer {
     final baseline = _baselines[lesson.stem];
     final current = lesson.timeline.toJson();
     final summary = TimelineChangeSummary.compare(baseline, current);
-    if (_asBool(arguments['set_baseline'])) {
-      _baselines[lesson.stem] = jsonDecode(jsonEncode(current));
+    if (asBool(arguments['set_baseline'])) {
+      _baselines[lesson.stem] = cloneJsonMap(current);
     }
     return {
       'lesson': _lessonSummary(lesson),
@@ -612,9 +627,7 @@ class FrameWeaveMcpServer {
     for (final lesson in lessons) {
       _baselines.putIfAbsent(
         lesson.stem,
-        () =>
-            jsonDecode(jsonEncode(lesson.timeline.toJson()))
-                as Map<String, dynamic>,
+        () => cloneJsonMap(lesson.timeline.toJson()),
       );
     }
     return lessons;
@@ -622,7 +635,7 @@ class FrameWeaveMcpServer {
 
   Future<StudioLesson> _requireLesson(Object? selector) async {
     final lessons = await _ensureLessons();
-    final text = _asString(selector);
+    final text = asNonBlankString(selector);
     final number = selector is num ? selector.toInt() : int.tryParse(text);
     for (final lesson in lessons) {
       if (number != null && lesson.number == number) return lesson;
@@ -686,6 +699,7 @@ class FrameWeaveMcpServer {
                 'volume': clip.volume,
                 'audio_gain': timeline.audioGainFor(clip),
               },
+              if (clip.text != null) 'text': clip.text,
               'start_seconds': clip.startSeconds,
               'duration_seconds': clip.durationSeconds,
               'source_in_seconds': clip.sourceInSeconds,
@@ -727,7 +741,7 @@ class FrameWeaveMcpServer {
 
   Map<String, dynamic> _discoverResult() => {
     'supportedVersions': supportedProtocolVersions,
-    'capabilities': {'tools': {}},
+    'capabilities': {'tools': <String, dynamic>{}},
     'instructions': _instructions,
     'resultType': 'complete',
     '_meta': _serverMeta,
@@ -766,58 +780,44 @@ class FrameWeaveMcpServer {
     await sink.flush();
   }
 
-  static String _asString(Object? value, {String fallback = ''}) =>
-      value is String && value.trim().isNotEmpty ? value : fallback;
-
-  static int _asInt(Object? value, {int fallback = 0}) =>
-      value is num ? value.toInt() : int.tryParse('$value') ?? fallback;
-
-  static double? _optionalDouble(Object? value) {
-    if (value == null) return null;
-    return value is num ? value.toDouble() : double.tryParse('$value');
-  }
-
-  static bool _asBool(Object? value, {bool fallback = false}) =>
-      value is bool ? value : fallback;
-
   List<Map<String, dynamic>> _sceneCandidates(
     StudioLesson lesson,
     Set<String> tokens,
   ) {
     if (tokens.isEmpty) return const [];
-    final scenes = _asList(lesson.metadataExtras['scriptScenes']);
-    final alignment = _asMap(lesson.metadataExtras['alignmentReview']);
+    final scenes = asJsonList(lesson.metadataExtras['scriptScenes']);
+    final alignment = asJsonMap(lesson.metadataExtras['alignmentReview']);
     final alignmentScenes = {
-      for (final item in _asList(alignment['scenes']))
-        if (_asString(_asMap(item)['sceneId']).isNotEmpty)
-          _asString(_asMap(item)['sceneId']): _asMap(item),
+      for (final item in asJsonList(alignment['scenes']))
+        if (asNonBlankString(asJsonMap(item)['sceneId']).isNotEmpty)
+          asNonBlankString(asJsonMap(item)['sceneId']): asJsonMap(item),
     };
     final candidates = <Map<String, dynamic>>[];
     for (final item in scenes) {
-      final scene = _asMap(item);
-      final sceneId = _asString(scene['id']);
+      final scene = asJsonMap(item);
+      final sceneId = asNonBlankString(scene['id']);
       if (sceneId.isEmpty) continue;
       final timing = alignmentScenes[sceneId] ?? const <String, dynamic>{};
       final context = [
-        _asString(scene['title']),
-        _asString(scene['objective']),
-        _asString(scene['visualAnchor']),
-        _asString(scene['narration']),
-        _asString(scene['description']),
+        asNonBlankString(scene['title']),
+        asNonBlankString(scene['objective']),
+        asNonBlankString(scene['visualAnchor']),
+        asNonBlankString(scene['narration']),
+        asNonBlankString(scene['description']),
       ].where((value) => value.isNotEmpty).join(' · ');
       final score = _semanticScore(context, tokens);
       if (score <= 0) continue;
-      final start = _optionalDouble(timing['startSeconds']);
-      final end = _optionalDouble(timing['endSeconds']);
+      final start = asOptionalDouble(timing['startSeconds']);
+      final end = asOptionalDouble(timing['endSeconds']);
       if (start == null || end == null || end <= start) continue;
-      final title = _asString(scene['title'], fallback: sceneId);
+      final title = asNonBlankString(scene['title'], fallback: sceneId);
       candidates.add({
         'start_seconds': start,
         'end_seconds': end,
         'score': score,
         'text': context,
         'source_path': lesson.metadataPath,
-        'cue_sequences': const [],
+        'cue_sequences': const <int>[],
         'scene_id': sceneId,
         'scene_title': title,
         'evidence_kind': 'scene-metadata',
@@ -868,515 +868,4 @@ class FrameWeaveMcpServer {
     if (value.startsWith(needle)) return 0.9;
     return 0.75;
   }
-
-  static Map<String, dynamic> _asMap(Object? value) {
-    if (value is! Map) return <String, dynamic>{};
-    return <String, dynamic>{
-      for (final entry in value.entries)
-        if (entry.key is String) entry.key as String: entry.value,
-    };
-  }
-
-  static List<Object?> _asList(Object? value) =>
-      value is List ? List<Object?>.from(value) : const [];
-
-  // Validate the fields advertised by tools/list before accessing the session.
-  // The only nested inputs are the six operation variants, never another plan.
-  static void _validateFields(Map input, Map schema, String path) {
-    final properties = schema['properties'] as Map;
-    for (final key in schema['required'] as List? ?? const []) {
-      if (!input.containsKey(key)) {
-        throw ArgumentError('$path.$key is required');
-      }
-    }
-    final alternatives = schema['anyOf'] as List?;
-    if (alternatives != null &&
-        !alternatives.any(
-          (rule) => (rule['required'] as List).every(input.containsKey),
-        )) {
-      throw ArgumentError('$path needs at least one edit field');
-    }
-    for (final entry in input.entries) {
-      final key = '$path.${entry.key}';
-      final field = properties[entry.key] as Map?;
-      if (field == null) throw ArgumentError('Unknown field $key');
-      final value = entry.value;
-      final type = field['type'];
-      bool accepts(String name) =>
-          type == name || type is List && type.contains(name);
-      final valid = switch (value) {
-        bool() => accepts('boolean'),
-        String() =>
-          accepts('string') &&
-              (field['pattern'] == null ||
-                  RegExp(field['pattern']).hasMatch(value)) &&
-              (field['maxLength'] == null ||
-                  value.runes.length <= field['maxLength']) &&
-              (field['enum'] == null ||
-                  (field['enum'] as List).contains(value)),
-        num() =>
-          value.isFinite &&
-              (accepts('number') ||
-                  accepts('integer') && value.toInt() == value) &&
-              (field['minimum'] == null || value >= field['minimum']) &&
-              (field['exclusiveMinimum'] == null ||
-                  value > field['exclusiveMinimum']) &&
-              (field['maximum'] == null || value <= field['maximum']),
-        List() => accepts('array') && value.length >= field['minItems'],
-        _ => false,
-      };
-      if (!valid) throw ArgumentError('Invalid $key (expected $type)');
-      if (value is List) {
-        final variants = field['items']['oneOf'] as List;
-        for (final (index, operation) in value.indexed) {
-          if (operation is! Map) {
-            throw ArgumentError('$key[$index] must be an object');
-          }
-          final variant = variants.firstWhere(
-            (item) => item['properties']['type']['const'] == operation['type'],
-            orElse: () => throw ArgumentError('Invalid $key[$index].type'),
-          );
-          _validateFields(operation, variant, '$key[$index]');
-        }
-      }
-    }
-  }
-
-  static const _editOptions = {
-    'lesson',
-    'dry_run',
-    'save',
-    'operation_id',
-    'submit_for_review',
-  };
-  static const _nonblank = {'type': 'string', 'minLength': 1, 'pattern': r'\S'};
-  static const _positive = {'type': 'number', 'exclusiveMinimum': 0};
-  static const _startTime = {'type': 'number', 'minimum': 0};
-  static const _unit = {'type': 'number', 'minimum': 0, 'maximum': 1};
-  static const _size = {'type': 'number', 'minimum': .01, 'maximum': 1};
-  static const _overlaySize = {'type': 'number', 'minimum': .05, 'maximum': 1};
-  static const _annotationFields = {
-    'annotation_id': _nonblank,
-    'start_seconds': _startTime,
-    'end_seconds': _positive,
-    'x': _unit,
-    'y': _unit,
-    'width': _size,
-    'height': _size,
-    'label': _nonblank,
-    'note': {'type': 'string'},
-    'ai_instruction': {'type': 'string'},
-    'ai_status': _nonblank,
-  };
-  static final List<Map<String, dynamic>> _toolDefinitions = _schemas();
-
-  static List<Map<String, dynamic>> _schemas() {
-    final tools = (jsonDecode(jsonEncode(_templates)) as List)
-        .cast<Map<String, dynamic>>();
-    final variants = <Map<String, dynamic>>[];
-    for (final tool in tools) {
-      final schema = tool['inputSchema'] as Map<String, dynamic>;
-      final properties = schema['properties'] as Map;
-      schema['additionalProperties'] = false;
-      if (properties.containsKey('lesson')) {
-        properties['lesson'] = {
-          ..._nonblank,
-          'type': ['string', 'integer'],
-          'description': 'Lesson number, slug, title or stem',
-        };
-      }
-      if (!properties.containsKey('save')) continue;
-      final type = (tool['name'] as String).substring(_toolPrefix.length);
-      final batch = type == 'apply_edit_plan';
-      if (batch) {
-        properties['operations']['items'] = {'oneOf': variants};
-      } else {
-        if (type == 'trim_clip' || type == 'update_annotation') {
-          final fields = type == 'trim_clip'
-              ? ['start_seconds', 'end_seconds', 'left_by', 'right_by']
-              : _annotationFields.keys.where((key) => key != 'annotation_id');
-          schema['anyOf'] = [
-            for (final key in fields)
-              {
-                'required': [key],
-              },
-          ];
-        }
-        // Strip the entire transaction envelope before adding its flags below.
-        variants.add({
-          ...schema,
-          'required': [
-            'type',
-            ...(schema['required'] as List).where((k) => k != 'lesson'),
-          ],
-          'properties': {
-            'type': {'type': 'string', 'const': type},
-            for (final entry in properties.entries)
-              if (!_editOptions.contains(entry.key)) entry.key: entry.value,
-          },
-        });
-      }
-      properties['operation_id'] = {..._nonblank, 'maxLength': 200};
-      properties['dry_run'] = {'type': 'boolean', 'default': batch};
-      properties['submit_for_review'] = {
-        'type': 'boolean',
-        'default': false,
-        'description': 'Explicitly hand a dry run to the desktop for review.',
-      };
-      // JSON Schema defaults are annotations. A missing dry_run means preview
-      // for a batch, but staging for a single operation.
-      schema['if'] = {
-        if (!batch) 'required': ['dry_run'],
-        'properties': {
-          'dry_run': {'const': true},
-        },
-      };
-      schema['then'] = {
-        'properties': {
-          'save': {'const': false},
-        },
-      };
-      schema['else'] = {
-        'properties': {
-          'submit_for_review': {'const': false},
-        },
-      };
-    }
-    return tools;
-  }
-
-  static const List<Map<String, dynamic>> _templates = [
-    {
-      'name': 'frameweave_list_edit_plans',
-      'description':
-          'List proposals handed to the desktop reviewer for this lesson.',
-      'inputSchema': {
-        'type': 'object',
-        'required': ['lesson'],
-        'properties': {'lesson': {}},
-      },
-    },
-    {
-      'name': 'frameweave_list_lessons',
-      'description':
-          'List course lessons and their timeline summaries. Start here when '
-          'the user refers to a lesson by title or number.',
-      'inputSchema': {
-        'type': 'object',
-        'properties': {
-          'query': {'type': 'string'},
-          'limit': {'type': 'integer', 'minimum': 1},
-        },
-      },
-    },
-    {
-      'name': 'frameweave_get_course_timeline',
-      'description':
-          'Read the course timeline, assets, annotations and AI requests '
-          'before proposing an edit.',
-      'inputSchema': {
-        'type': 'object',
-        'required': ['lesson'],
-        'properties': {
-          'lesson': {},
-          'include_assets': {'type': 'boolean'},
-        },
-      },
-    },
-    {
-      'name': 'frameweave_find_assets',
-      'description':
-          'Find usable course assets by kind or natural-language query.',
-      'inputSchema': {
-        'type': 'object',
-        'required': ['lesson'],
-        'properties': {
-          'lesson': {},
-          'kind': {
-            'type': 'string',
-            'enum': ['video', 'image', 'audio', 'text', 'subtitle'],
-          },
-          'query': {'type': 'string'},
-          'existing_only': {'type': 'boolean'},
-        },
-      },
-    },
-    {
-      'name': 'frameweave_search_transcript',
-      'description':
-          'Search lesson subtitles and return matching time-coded transcript '
-          'cues with nearby context. Exact phrase matching falls back to '
-          'multi-word and Chinese token overlap.',
-      'inputSchema': {
-        'type': 'object',
-        'required': ['lesson', 'query'],
-        'properties': {
-          'lesson': {},
-          'query': _nonblank,
-          'limit': {'type': 'integer', 'minimum': 1, 'default': 20},
-          'case_sensitive': {'type': 'boolean', 'default': false},
-        },
-      },
-    },
-    {
-      'name': 'frameweave_locate_course_content',
-      'description':
-          'Locate likely course moments from a natural-language request using '
-          'subtitle context and scene metadata. Results are heuristic and '
-          'should be previewed.',
-      'inputSchema': {
-        'type': 'object',
-        'required': ['lesson', 'query'],
-        'properties': {
-          'lesson': {},
-          'query': _nonblank,
-          'limit': {'type': 'integer', 'minimum': 1, 'default': 10},
-        },
-      },
-    },
-    {
-      'name': 'frameweave_apply_edit_plan',
-      'description':
-          'Apply a semantic multi-step course edit. Use dry_run=true first '
-          'to preview the resulting timeline, then use dry_run=false and '
-          'save=true to commit it.',
-      'inputSchema': {
-        'type': 'object',
-        'required': ['lesson'],
-        'oneOf': [
-          {
-            'required': ['operations'],
-          },
-          {
-            'required': ['plan_id'],
-          },
-        ],
-        'not': {
-          'required': ['plan_id', 'operation_id'],
-        },
-        'properties': {
-          'lesson': {},
-          'operations': {'type': 'array', 'minItems': 1},
-          'plan_id': _nonblank,
-          'save': {'type': 'boolean', 'default': false},
-        },
-      },
-    },
-    {
-      'name': 'frameweave_trim_clip',
-      'description':
-          'Trim or reposition one clip while preserving source in/out bounds.',
-      'inputSchema': {
-        'type': 'object',
-        'required': ['lesson', 'clip_id'],
-        'properties': {
-          'lesson': {},
-          'clip_id': _nonblank,
-          'start_seconds': _startTime,
-          'end_seconds': _positive,
-          'left_by': {'type': 'number'},
-          'right_by': {'type': 'number'},
-          'minimum_duration': _positive,
-          'save': {'type': 'boolean', 'default': false},
-        },
-      },
-    },
-    {
-      'name': 'frameweave_add_image_overlay',
-      'description':
-          'Add an image asset as a positioned overlay on the course timeline.',
-      'inputSchema': {
-        'type': 'object',
-        'required': ['lesson', 'asset_id', 'start_seconds', 'duration_seconds'],
-        'properties': {
-          'lesson': {},
-          'asset_id': _nonblank,
-          'clip_id': _nonblank,
-          'start_seconds': _startTime,
-          'duration_seconds': {
-            'type': 'number',
-            'minimum': FrameWeaveTimelineClip.minimumDuration,
-          },
-          'x': _unit,
-          'y': _unit,
-          'width': _overlaySize,
-          'height': _overlaySize,
-          'opacity': _unit,
-          'z_index': {'type': 'integer'},
-          'label': _nonblank,
-          'save': {'type': 'boolean', 'default': false},
-        },
-      },
-    },
-    {
-      'name': 'frameweave_create_annotation',
-      'description':
-          'Create a time-bounded normalized region for review or AI guidance.',
-      'inputSchema': {
-        'type': 'object',
-        'required': [
-          'lesson',
-          'start_seconds',
-          'end_seconds',
-          'x',
-          'y',
-          'width',
-          'height',
-        ],
-        'properties': {
-          'lesson': {},
-          ..._annotationFields,
-          'save': {'type': 'boolean', 'default': false},
-        },
-      },
-    },
-    {
-      'name': 'frameweave_update_annotation',
-      'description':
-          'Edit annotation text, time range, normalized region or AI status.',
-      'inputSchema': {
-        'type': 'object',
-        'required': ['lesson', 'annotation_id'],
-        'properties': {
-          'lesson': {},
-          ..._annotationFields,
-          'save': {'type': 'boolean', 'default': false},
-        },
-      },
-    },
-    {
-      'name': 'frameweave_delete_annotation',
-      'description': 'Delete an annotation. Linked AI requests are retained unless cascade=true.',
-      'inputSchema': {
-        'type': 'object',
-        'required': ['lesson', 'annotation_id'],
-        'properties': {
-          'lesson': {},
-          'annotation_id': _nonblank,
-          'cascade': {'type': 'boolean', 'default': false},
-          'save': {'type': 'boolean', 'default': false},
-        },
-      },
-    },
-    {
-      'name': 'frameweave_create_ai_request',
-      'description':
-          'Turn an annotation into a durable AI optimization request in the '
-          'course outbox.',
-      'inputSchema': {
-        'type': 'object',
-        'required': ['lesson', 'annotation_id', 'instruction'],
-        'properties': {
-          'lesson': {},
-          'annotation_id': _nonblank,
-          'instruction': _nonblank,
-          'status': _nonblank,
-          'annotation_status': _nonblank,
-          'request_id': _nonblank,
-          'save': {'type': 'boolean', 'default': false},
-        },
-      },
-    },
-    {
-      'name': 'frameweave_save_timeline',
-      'description': 'Persist the current AI edit session to course metadata.',
-      'inputSchema': {
-        'type': 'object',
-        'required': ['lesson'],
-        'properties': {'lesson': {}},
-      },
-    },
-    {
-      'name': 'frameweave_reload_timeline',
-      'description':
-          'Reload the persisted course timeline so the AI session and desktop '
-          'editor share the same saved state.',
-      'inputSchema': {
-        'type': 'object',
-        'required': ['lesson'],
-        'properties': {
-          'lesson': {},
-          'discard_changes': {'type': 'boolean', 'default': false},
-        },
-      },
-    },
-    {
-      'name': 'frameweave_start_preview_render',
-      'description':
-          'Start an asynchronous local ffmpeg preview render for a lesson or '
-          'time range. Poll the returned task id.',
-      'inputSchema': {
-        'type': 'object',
-        'required': ['lesson'],
-        'properties': {
-          'lesson': {},
-          'start_seconds': _startTime,
-          'end_seconds': _positive,
-          'plan_id': _nonblank,
-          'include_annotations': {'type': 'boolean'},
-          'burn_subtitles': {'type': 'boolean'},
-          'output_path': {
-            ..._nonblank,
-            'description': 'New MP4 file within video-studio/previews, never overwrites existing files',
-          },
-        },
-      },
-    },
-    {
-      'name': 'frameweave_get_render_task',
-      'description': 'Read the status of a preview render task.',
-      'inputSchema': {
-        'type': 'object',
-        'required': ['task_id'],
-        'properties': {
-          'task_id': {
-            'type': 'string',
-            'minLength': 1,
-            'pattern': r'^[a-zA-Z0-9_-]+$',
-          },
-        },
-      },
-    },
-    {
-      'name': 'frameweave_list_render_tasks',
-      'description': 'List preview render tasks, optionally for one lesson.',
-      'inputSchema': {
-        'type': 'object',
-        'properties': {'lesson': {}},
-      },
-    },
-    {
-      'name': 'frameweave_cancel_render_task',
-      'description': 'Cancel a running preview render task.',
-      'inputSchema': {
-        'type': 'object',
-        'required': ['task_id'],
-        'properties': {
-          'task_id': {
-            'type': 'string',
-            'minLength': 1,
-            'pattern': r'^[a-zA-Z0-9_-]+$',
-          },
-        },
-      },
-    },
-    {
-      'name': 'frameweave_get_change_summary',
-      'description':
-          'Summarize timeline changes against the MCP session baseline for '
-          'human review and approval.',
-      'inputSchema': {
-        'type': 'object',
-        'required': ['lesson'],
-        'properties': {
-          'lesson': {},
-          'set_baseline': {
-            'type': 'boolean',
-            'description':
-                'Set the current timeline as the comparison baseline',
-          },
-        },
-      },
-    },
-  ];
 }

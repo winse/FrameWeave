@@ -4,7 +4,7 @@
 
 ## 连接与定位
 
-服务名为 `frameweave-studio`。新入口公布 20 个 `frameweave_` 工具。旧入口 `bin/bootcamp_video_studio_mcp.dart` 仍公布对应的 `bootcamp_` 名称，适用于保留旧工具授权列表的宿主。两者使用相同的参数校验、操作回执和存储格式；新入口也接受旧工具调用。工作区优先级为 `--root` → `FRAMEWEAVE_ROOT` → `BOOTCAMP_VIDEO_ROOT` → 本地默认目录。
+服务名为 `frameweave-studio`。新入口公布 23 个 `frameweave_` 工具。旧入口 `bin/bootcamp_video_studio_mcp.dart` 仍公布对应的 `bootcamp_` 名称，适用于保留旧工具授权列表的宿主。两者使用相同的参数校验、操作回执和存储格式；新入口也接受旧工具调用。工作区优先级为 `--root` → `FRAMEWEAVE_ROOT` → `BOOTCAMP_VIDEO_ROOT` → 本地默认目录。
 
 - 从项目根目录运行 `dart run bin/frameweave_studio_mcp.dart --root=D:\courses\review-copy`。`--root` 优先于 `FRAMEWEAVE_ROOT`，指向包含 `manifest.json` 的目录。用 `frameweave_list_lessons` 返回的 `workspace` 核对路径。
 - stdio 每行一个 UTF-8 JSON-RPC 对象。`initialize` 支持 `2025-11-25` 和 `2026-07-28`，未指定或不支持时回退到前者。可用 `server/discover`、`ping`、`tools/list` 和 `tools/call`。以 `tools/list` 的 `inputSchema` 为参数依据。
@@ -14,7 +14,7 @@
 
 `frameweave_get_course_timeline` 的 `timeline.tracks` 从上到下排列，允许多个同类层。`clips[].trackId` 关联图层 ID，不能用类型或数组下标代替；`zIndex` 只在同层内决定叠放顺序。一个 MP4 可以同时提供静音视频和独立音频片段，不能仅按路径合并素材。预演的 `before` / `after` 摘要中，`track` 表示类型，`track_id` 表示具体图层；视频和音频片段的 `audio_gain` 是计入图层和片段的隐藏、静音和音量后的有效增益。
 
-## 当前工具（20 个）
+## 当前工具（23 个）
 
 | 工具 | 用途 |
 | --- | --- |
@@ -26,7 +26,10 @@
 | `frameweave_list_edit_plans` | 查询已送审的计划和磁盘修订，不重载会话 |
 | `frameweave_apply_edit_plan` | 预演多步操作，或按 `plan_id` 送审、暂存、提交 |
 | `frameweave_trim_clip` | 按绝对边界或 `left_by`、`right_by` 裁剪未锁定片段 |
-| `frameweave_add_image_overlay` | 用现有图片素材创建带位置、层级和透明度的片段 |
+| `frameweave_add_image_overlay` | 用现有图片素材创建带位置、层级、透明度及可选 `track_id` / `find_free_track` 的片段 |
+| `frameweave_add_text_clip` | 在文字层或字幕层（`kind=text\|subtitle`）创建带文本、区域、透明度的片段，默认自动寻轨 |
+| `frameweave_set_mix_volume` | 按 `track_id` 或 `clip_id` 调节音量（`0..1`）和/或静音状态（`muted`） |
+| `frameweave_move_clips_to_track` | 将一个或多个未锁定片段批量迁移到目标同类图层（`target_track_id`） |
 | `frameweave_create_annotation` | 创建带时间范围和矩形的标注 |
 | `frameweave_update_annotation` | 修改时间、区域、标签、说明、指令或状态 |
 | `frameweave_delete_annotation` | 删除标注，默认保留请求；仅 `cascade=true` 同时删除关联请求 |
@@ -66,7 +69,7 @@
 }
 ```
 
-`operations` 非空，按顺序执行。`type` 是上述六个单项编辑工具去掉 `frameweave_` 的名称。`lesson`、`operation_id`、`dry_run`、`save`、`submit_for_review` 只能放在批次外层。任一步失败都不会留下半份修改。检查返回的 `before`、`after`、`changes` 和 `operations`，保存返回的 `plan_id` 和 `operation_id`。
+`operations` 非空，按顺序执行。`type` 是上述九个单项编辑工具去掉 `frameweave_` 的名称。`lesson`、`operation_id`、`dry_run`、`save`、`submit_for_review` 只能放在批次外层。任一步失败都不会留下半份修改。检查返回的 `before`、`after`、`changes` 和 `operations`，保存返回的 `plan_id` 和 `operation_id`。
 
 ### 2. 先看候选视频
 
