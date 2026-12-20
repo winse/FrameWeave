@@ -3,11 +3,7 @@ part of 'timeline_editor.dart';
 extension _EditorPreview on _TimelineEditorState {
   Widget _layerContent(FrameWeaveTimelineClip clip, VideoController? video) {
     if (clip.kind == FrameWeaveTimelineAssetKind.video) {
-      return Video(
-        controller: video!,
-        controls: NoVideoControls,
-        fit: BoxFit.fill,
-      );
+      return Video(controller: video!, controls: null, fit: BoxFit.fill);
     }
     if (clip.kind == FrameWeaveTimelineAssetKind.image) {
       return Image.file(
@@ -34,7 +30,6 @@ extension _EditorPreview on _TimelineEditorState {
   Widget _previewPanel({required bool compact}) {
     final fullscreen = widget.previewFullscreen;
     final drawing = _drawAnnotation && !fullscreen;
-    final subtitle = widget.lesson.subtitleAt(_playhead);
     final videos = <FrameWeaveTimelineClip, VideoController>{};
     final overlays = project.layersWhere((clip) {
       if (clip.kind == FrameWeaveTimelineAssetKind.video) {
@@ -101,39 +96,46 @@ extension _EditorPreview on _TimelineEditorState {
                 ],
               ),
             ),
-          if (!fullscreen && subtitle != null)
-            Container(
-              key: const ValueKey('active-subtitle-cue'),
-              width: double.infinity,
-              margin: const EdgeInsets.only(bottom: 8),
-              padding: EdgeInsets.symmetric(
-                horizontal: 10,
-                vertical: compact ? 3 : 7,
-              ),
-              decoration: BoxDecoration(
-                color: const Color(0xff201d35),
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: const Color(0xff5c4e8e)),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Icon(
-                    Icons.closed_caption_outlined,
-                    size: 16,
-                    color: Color(0xffc2a7ff),
+          if (!fullscreen)
+            ValueListenableBuilder<double>(
+              valueListenable: _playback.positionListenable,
+              builder: (_, position, _) {
+                final subtitle = widget.lesson.subtitleAt(position);
+                if (subtitle == null) return const SizedBox.shrink();
+                return Container(
+                  key: const ValueKey('active-subtitle-cue'),
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: compact ? 3 : 7,
                   ),
-                  const SizedBox(width: 7),
-                  Expanded(
-                    child: Text(
-                      subtitle.text,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 12, height: 1.25),
-                    ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xff201d35),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: const Color(0xff5c4e8e)),
                   ),
-                ],
-              ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Icon(
+                        Icons.closed_caption_outlined,
+                        size: 16,
+                        color: Color(0xffc2a7ff),
+                      ),
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Text(
+                          subtitle.text,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12, height: 1.25),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
             ),
           Expanded(
             // Keep the video subtree mounted when the headers or controls change.
@@ -364,38 +366,44 @@ extension _EditorPreview on _TimelineEditorState {
     );
     return Stack(
       fit: StackFit.expand,
-      children: [panel, if (fullscreen) _fullscreenOverlay(subtitle)],
+      children: [panel, if (fullscreen) _fullscreenOverlay()],
     );
   }
 
-  Widget _fullscreenOverlay(StudioSubtitleCue? subtitle) => Positioned(
+  Widget _fullscreenOverlay() => Positioned(
     left: 16,
     right: 16,
     bottom: 16,
     child: Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (subtitle != null)
-          Container(
-            key: const ValueKey('active-subtitle-cue'),
-            margin: const EdgeInsets.only(bottom: 12),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-            decoration: BoxDecoration(
-              color: Colors.black87,
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: Text(
-              subtitle.text,
-              textAlign: TextAlign.center,
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 20,
-                height: 1.3,
+        ValueListenableBuilder<double>(
+          valueListenable: _playback.positionListenable,
+          builder: (_, position, _) {
+            final subtitle = widget.lesson.subtitleAt(position);
+            if (subtitle == null) return const SizedBox.shrink();
+            return Container(
+              key: const ValueKey('active-subtitle-cue'),
+              margin: const EdgeInsets.only(bottom: 12),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+              decoration: BoxDecoration(
+                color: Colors.black87,
+                borderRadius: BorderRadius.circular(6),
               ),
-            ),
-          ),
+              child: Text(
+                subtitle.text,
+                textAlign: TextAlign.center,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 20,
+                  height: 1.3,
+                ),
+              ),
+            );
+          },
+        ),
         ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 720),
           child: Material(
@@ -413,6 +421,9 @@ extension _EditorPreview on _TimelineEditorState {
     final scene = widget.selectedScene;
     final drawLabel = _drawAnnotation ? '取消框选' : '框选标注';
     void toggleDraw() => _setDrawAnnotation(!_drawAnnotation);
+    final totalLabel = widget.lesson.hasDuration
+        ? timecode(project.durationSeconds)
+        : '时长未知';
     return SizedBox(
       height: fullscreen ? 48 : 38,
       child: Row(
@@ -449,15 +460,18 @@ extension _EditorPreview on _TimelineEditorState {
               icon: const Icon(Icons.repeat_one_rounded, size: 18),
             ),
           Expanded(
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              alignment: Alignment.centerLeft,
-              child: Text(
-                '${timecode(_playhead)} / ${widget.lesson.hasDuration ? timecode(project.durationSeconds) : "时长未知"}',
-                style: TextStyle(
-                  color: fullscreen ? Colors.white : null,
-                  fontSize: 13,
-                  fontFeatures: const [FontFeature.tabularFigures()],
+            child: ValueListenableBuilder<double>(
+              valueListenable: _playback.positionListenable,
+              builder: (_, position, _) => FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  '${timecode(position)} / $totalLabel',
+                  style: TextStyle(
+                    color: fullscreen ? Colors.white : null,
+                    fontSize: 13,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
                 ),
               ),
             ),
@@ -465,14 +479,17 @@ extension _EditorPreview on _TimelineEditorState {
           if (fullscreen)
             Expanded(
               flex: 2,
-              child: Slider(
-                key: const ValueKey('preview-seek'),
-                max: project.durationSeconds,
-                value: _playhead,
-                onChanged: _seek,
-                semanticFormatterCallback: timecode,
-                activeColor: const Color(0xffaebdff),
-                inactiveColor: Colors.white30,
+              child: ValueListenableBuilder<double>(
+                valueListenable: _playback.positionListenable,
+                builder: (_, position, _) => Slider(
+                  key: const ValueKey('preview-seek'),
+                  max: project.durationSeconds,
+                  value: position.clamp(0.0, project.durationSeconds),
+                  onChanged: _seek,
+                  semanticFormatterCallback: timecode,
+                  activeColor: const Color(0xffaebdff),
+                  inactiveColor: Colors.white30,
+                ),
               ),
             )
           else ...[
